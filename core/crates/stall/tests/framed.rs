@@ -101,11 +101,18 @@ fn accept_with_deadline(listener: &UnixListener) -> UnixStream {
     }
 }
 
-fn read_line(reader: &mut BufReader<UnixStream>) -> String {
+fn read_line(
+    reader: &mut BufReader<UnixStream>,
+    done: &mpsc::Receiver<Result<(), String>>,
+) -> String {
     let mut line = String::new();
 
     if let Err(error) = reader.read_line(&mut line) {
-        panic!("read a framed line: {error}");
+        let cause = match done.try_recv() {
+            Ok(Err(message)) => format!("stall side: {message}"),
+            _ => String::new(),
+        };
+        panic!("read a framed line: {error}; {cause}");
     }
 
     line
@@ -118,29 +125,35 @@ fn write_line(writer: &mut UnixStream, value: &Value) {
 }
 
 /// Run the stall side: barn's handshake, then its serve loop with judge.
-fn stall_side(socket: PathBuf, folder: PathBuf) {
+fn stall_side(socket: PathBuf, folder: PathBuf) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .expect("a current-thread runtime");
+        .map_err(|error| error.to_string())?;
 
     runtime.block_on(async {
         let (reader, _) =
             barn_stall::connect(&socket, "test-token", BTreeMap::new())
-                .expect("the stall handshake");
+                .map_err(|error| error.to_string())?;
         let stream = reader.into_inner();
-        stream.set_nonblocking(true).expect("nonblocking socket");
-        let stream = tokio::net::UnixStream::from_std(stream).expect("async socket");
+        stream
+            .set_nonblocking(true)
+            .map_err(|error| error.to_string())?;
+        let stream = tokio::net::UnixStream::from_std(stream)
+            .map_err(|error| error.to_string())?;
 
-        let limits = Limits::new(16 * 1024 * 1024, 500).expect("engine limits");
+        let limits =
+            Limits::new(16 * 1024 * 1024, 500).map_err(|error| error.to_string())?;
         let mut capabilities = Capabilities::default();
         register_judge(&mut capabilities);
         let sandbox = Sandbox::new(&folder, limits, capabilities, real_clock())
-            .expect("sandbox");
+            .map_err(|error| error.to_string())?;
         let (bridge, control_rx) = ControlBridge::new();
         drop(bridge);
 
         let _ = serve(stream, sandbox, control_rx).await;
+
+        Ok(())
     });
 }
 
@@ -173,12 +186,12 @@ fn handshake_and_framed_hook_through_the_stall() {
     let listener = UnixListener::bind(&socket).expect("bind a fake barn socket");
     listener.set_nonblocking(true).expect("make accept bounded");
 
-    let (done_tx, done_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel::<Result<(), String>>();
     let client_socket = socket.clone();
     let client_folder = folder.path().to_path_buf();
     let client = std::thread::spawn(move || {
-        stall_side(client_socket, client_folder);
-        let _ = done_tx.send(());
+        let result = stall_side(client_socket, client_folder);
+        let _ = done_tx.send(result);
     });
 
     let stream = accept_with_deadline(&listener);
@@ -190,8 +203,8 @@ fn handshake_and_framed_hook_through_the_stall() {
         .expect("bound each write");
     let mut reader = BufReader::new(stream);
 
-    let start: Value =
-        serde_json::from_str(&read_line(&mut reader)).expect("parse stall.start");
+    let start: Value = serde_json::from_str(&read_line(&mut reader, &done_rx))
+        .expect("parse stall.start");
     assert_eq!(start.get("jsonrpc"), Some(&json!("2.0")));
     assert_eq!(start.get("method"), Some(&json!("stall.start")));
     assert_eq!(start.get("id"), Some(&json!(1)));
@@ -207,8 +220,8 @@ fn handshake_and_framed_hook_through_the_stall() {
 
     write_hook_request(reader.get_mut());
 
-    let reply: Value =
-        serde_json::from_str(&read_line(&mut reader)).expect("parse the hook reply");
+    let reply: Value = serde_json::from_str(&read_line(&mut reader, &done_rx))
+        .expect("parse the hook reply");
     assert_eq!(
         reply,
         json!({
@@ -226,9 +239,10 @@ fn handshake_and_framed_hook_through_the_stall() {
     );
 
     drop(reader);
-    assert!(
-        done_rx.recv_timeout(Duration::from_secs(10)).is_ok(),
-        "the stall side did not finish"
-    );
+    match done_rx.recv_timeout(Duration::from_secs(10)) {
+        Ok(Ok(())) => {}
+        Ok(Err(message)) => panic!("stall side failed: {message}"),
+        Err(_) => panic!("the stall side did not finish"),
+    }
     let _ = client.join();
 }
