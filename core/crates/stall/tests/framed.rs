@@ -1,19 +1,26 @@
-//! A real handshake and framed hook request through the stall binary.
+//! A real handshake and framed hook request over a fake barn socket.
 //!
-//! The harness drives a real subprocess and socket. A failed setup step
-//! cannot continue, so it uses expect/panic to name the failing step.
+//! The stall side uses barn's own handshake and serve loop with Chauffeur's
+//! judge capability; no helper process or compile-time binary path is needed.
 #![allow(
     clippy::expect_used,
     clippy::panic,
     reason = "the test harness must name the exact setup step it failed"
 )]
+
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use barn_luau::{Capabilities, Limits, Sandbox};
+use barn_luau_stall::bridge::real_clock;
+use barn_luau_stall::control::ControlBridge;
+use barn_luau_stall::serve::serve;
+use chauffeur_stall::register_judge;
 use serde_json::{Value, json};
 
 const PLUGIN: &str = r#"
@@ -36,7 +43,7 @@ return {
 }
 "#;
 
-static NEXT: AtomicU64 = AtomicU64::new(0);
+static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 struct PluginFolder(PathBuf);
 
@@ -45,7 +52,7 @@ impl PluginFolder {
         let root = std::env::temp_dir().join(format!(
             "chauffeur-framed-{}-{}",
             std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed),
+            COUNTER.fetch_add(1, Ordering::Relaxed),
         ));
         std::fs::create_dir_all(&root).expect("create plugin folder");
         std::fs::write(root.join("plugin.luau"), PLUGIN).expect("write plugin");
@@ -75,22 +82,7 @@ impl Drop for PluginFolder {
     }
 }
 
-struct Stall(Child);
-
-impl Drop for Stall {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let started = Instant::now();
-
-        while started.elapsed() <= Duration::from_secs(5) {
-            match self.0.try_wait() {
-                Ok(Some(_)) | Err(_) => return,
-                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-            }
-        }
-    }
-}
-
+/// Accept with a deadline so a missing handshake fails with a name.
 fn accept_with_deadline(listener: &UnixListener) -> UnixStream {
     let started = Instant::now();
 
@@ -109,12 +101,11 @@ fn accept_with_deadline(listener: &UnixListener) -> UnixStream {
     }
 }
 
-fn read_line(reader: &mut BufReader<UnixStream>, stderr: &Path) -> String {
+fn read_line(reader: &mut BufReader<UnixStream>) -> String {
     let mut line = String::new();
 
     if let Err(error) = reader.read_line(&mut line) {
-        let diagnostic = std::fs::read_to_string(stderr).unwrap_or_default();
-        panic!("read a framed line: {error}; child stderr: {diagnostic}");
+        panic!("read a framed line: {error}");
     }
 
     line
@@ -126,72 +117,37 @@ fn write_line(writer: &mut UnixStream, value: &Value) {
     writer.write_all(&line).expect("write a framed line");
 }
 
-/// Find the binary from any target layout, including nextest's build dirs.
-fn binary_path() -> PathBuf {
-    let test_binary = std::env::current_exe().expect("the current test executable");
+/// Run the stall side: barn's handshake, then its serve loop with judge.
+fn stall_side(socket: PathBuf, folder: PathBuf) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a current-thread runtime");
 
-    for directory in test_binary.ancestors().skip(1) {
-        let candidate = directory.join("chauffeur-stall");
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
+    runtime.block_on(async {
+        let (reader, _) =
+            barn_stall::connect(&socket, "test-token", BTreeMap::new())
+                .expect("the stall handshake");
+        let stream = reader.into_inner();
+        stream.set_nonblocking(true).expect("nonblocking socket");
+        let stream = tokio::net::UnixStream::from_std(stream).expect("async socket");
 
-    panic!("could not find the chauffeur-stall binary");
-}
-/// Spawn the stall from the binary beside the test's target tree.
-fn spawn_stall(folder: &PluginFolder) -> (Stall, PathBuf) {
-    let stderr = folder.path().join("child.stderr");
-    let binary = binary_path();
-    let child = Command::new(binary)
-        .arg(folder.path())
-        .env("BARN_SOCKET", folder.socket())
-        .env("BARN_TOKEN", "test-token")
-        .stdout(Stdio::null())
-        .stderr(Stdio::from(
-            std::fs::File::create(&stderr).expect("create the child stderr file"),
-        ))
-        .spawn()
-        .expect("spawn the stall binary");
+        let limits = Limits::new(16 * 1024 * 1024, 500).expect("engine limits");
+        let mut capabilities = Capabilities::default();
+        register_judge(&mut capabilities);
+        let sandbox = Sandbox::new(&folder, limits, capabilities, real_clock())
+            .expect("sandbox");
+        let (bridge, control_rx) = ControlBridge::new();
+        drop(bridge);
 
-    (Stall(child), stderr)
+        let _ = serve(stream, sandbox, control_rx).await;
+    });
 }
 
-#[test]
-fn handshake_and_framed_hook_through_the_binary() {
-    let folder = PluginFolder::new();
-    let socket = folder.socket();
-    let listener = UnixListener::bind(&socket).expect("bind a fake barn socket");
-    listener.set_nonblocking(true).expect("make accept bounded");
-
-    let (_stall, stderr) = spawn_stall(&folder);
-
-    let stream = accept_with_deadline(&listener);
-    stream
-        .set_read_timeout(Some(Duration::from_secs(30)))
-        .expect("bound each read");
-    stream
-        .set_write_timeout(Some(Duration::from_secs(30)))
-        .expect("bound each write");
-    let mut reader = BufReader::new(stream);
-
-    let start: Value = serde_json::from_str(&read_line(&mut reader, &stderr))
-        .expect("parse stall.start");
-    assert_eq!(start.get("jsonrpc"), Some(&json!("2.0")));
-    assert_eq!(start.get("method"), Some(&json!("stall.start")));
-    assert_eq!(start.get("id"), Some(&json!(1)));
-    let params = start.get("params").expect("handshake params");
-    assert_eq!(params.get("protocol"), Some(&json!(1)));
-    assert_eq!(params.get("token"), Some(&json!("test-token")));
-
-    let state = folder.path().to_str().expect("a UTF-8 plugin path");
+/// One real `issue.comment` hook frame, in barn's wire shape.
+fn write_hook_request(writer: &mut UnixStream) {
     write_line(
-        reader.get_mut(),
-        &json!({ "jsonrpc": "2.0", "id": 1, "result": { "state": state } }),
-    );
-
-    write_line(
-        reader.get_mut(),
+        writer,
         &json!({
             "type": "hook",
             "id": 1,
@@ -208,9 +164,51 @@ fn handshake_and_framed_hook_through_the_binary() {
             },
         }),
     );
+}
 
-    let reply: Value = serde_json::from_str(&read_line(&mut reader, &stderr))
-        .expect("parse the hook reply");
+#[test]
+fn handshake_and_framed_hook_through_the_stall() {
+    let folder = PluginFolder::new();
+    let socket = folder.socket();
+    let listener = UnixListener::bind(&socket).expect("bind a fake barn socket");
+    listener.set_nonblocking(true).expect("make accept bounded");
+
+    let (done_tx, done_rx) = mpsc::channel();
+    let client_socket = socket.clone();
+    let client_folder = folder.path().to_path_buf();
+    let client = std::thread::spawn(move || {
+        stall_side(client_socket, client_folder);
+        let _ = done_tx.send(());
+    });
+
+    let stream = accept_with_deadline(&listener);
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("bound each read");
+    stream
+        .set_write_timeout(Some(Duration::from_secs(10)))
+        .expect("bound each write");
+    let mut reader = BufReader::new(stream);
+
+    let start: Value =
+        serde_json::from_str(&read_line(&mut reader)).expect("parse stall.start");
+    assert_eq!(start.get("jsonrpc"), Some(&json!("2.0")));
+    assert_eq!(start.get("method"), Some(&json!("stall.start")));
+    assert_eq!(start.get("id"), Some(&json!(1)));
+    let params = start.get("params").expect("handshake params");
+    assert_eq!(params.get("protocol"), Some(&json!(1)));
+    assert_eq!(params.get("token"), Some(&json!("test-token")));
+
+    let state = folder.path().to_str().expect("a UTF-8 plugin path");
+    write_line(
+        reader.get_mut(),
+        &json!({ "jsonrpc": "2.0", "id": 1, "result": { "state": state } }),
+    );
+
+    write_hook_request(reader.get_mut());
+
+    let reply: Value =
+        serde_json::from_str(&read_line(&mut reader)).expect("parse the hook reply");
     assert_eq!(
         reply,
         json!({
@@ -226,4 +224,11 @@ fn handshake_and_framed_hook_through_the_binary() {
             },
         }),
     );
+
+    drop(reader);
+    assert!(
+        done_rx.recv_timeout(Duration::from_secs(10)).is_ok(),
+        "the stall side did not finish"
+    );
+    let _ = client.join();
 }
