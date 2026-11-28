@@ -10,8 +10,14 @@ publish.workspace = true
 [dependencies]
 barn-luau.workspace = true
 barn-luau-stall.workspace = true
+barn-stall.workspace = true
 chauffeur-judgment.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true
+
+[[bin]]
+name = "barn-luau-stall"
+path = "src/main.rs"

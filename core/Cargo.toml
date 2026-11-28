@@ -13,6 +13,8 @@ repository = "https://github.com/wrkhse/chauffeur"
 [workspace.dependencies]
 barn-luau = { git = "https://github.com/wrkhse/barn", rev = "95065f654e109de8153cf97643047be438f485b0" }
 barn-luau-stall = { git = "https://github.com/wrkhse/barn", rev = "95065f654e109de8153cf97643047be438f485b0" }
+barn-stall = { git = "https://github.com/wrkhse/barn", rev = "95065f654e109de8153cf97643047be438f485b0" }
+tokio = { version = "1.54.1", default-features = false, features = ["io-util", "macros", "net", "rt", "time"] }
 chauffeur-judgment = { path = "crates/judgment" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -102,8 +102,10 @@ version = "0.1.0-rc.1"
 dependencies = [
  "barn-luau",
  "barn-luau-stall",
+ "barn-stall",
  "chauffeur-judgment",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
