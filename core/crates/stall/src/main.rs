@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use barn_stall::client::from_env;
+use barn_stall::client::{from_env, into_parts};
 use chauffeur_stall::{MainError, serve_plugin};
 
 /// Resolve the plugin folder from process arguments, program name first.
@@ -50,15 +50,15 @@ fn startup_args() -> std::env::ArgsOs {
 async fn run() -> Result<(), MainError> {
     let folder = folder_from_args(startup_args())?;
 
-    // Keep barn's exact sequence: its handshake reader goes straight to
-    // the async runtime; barn owns the buffering contract.
+    // Barn's handshake reader may have buffered bytes past the reply. Hand
+    // them to serve with the socket so no pipelined frame is lost.
     let (reader, _) = from_env(BTreeMap::new()).map_err(MainError::Client)?;
-    let socket = reader.into_inner();
+    let (socket, pending) = into_parts(reader);
     socket.set_nonblocking(true).map_err(MainError::Socket)?;
     let stream =
         tokio::net::UnixStream::from_std(socket).map_err(MainError::Socket)?;
 
-    serve_plugin(&folder, stream).await
+    serve_plugin(&folder, stream, pending).await
 }
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), MainError> {

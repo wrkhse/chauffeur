@@ -8,7 +8,7 @@ use barn_luau::{Capabilities, EngineError, Limits, Sandbox};
 use barn_luau_stall::bridge::real_clock;
 use barn_luau_stall::capabilities_for;
 use barn_luau_stall::control::ControlBridge;
-use barn_luau_stall::serve::{ServeError, serve, trace};
+use barn_luau_stall::serve::{ServeError, serve_with_pending, trace};
 use barn_stall::client::ClientError;
 use chauffeur_judgment::{Engine, MAX_TEXT_BYTES, Request, RuleSet};
 use serde_json::{Value, json};
@@ -90,13 +90,20 @@ impl std::error::Error for MainError {
     }
 }
 
-/// The needs array of a manifest, or a named error when it is absent.
+/// The needs array of a manifest, or a named error when it is absent or malformed.
 fn manifest_needs(manifest: &Value) -> Result<&Value, MainError> {
-    manifest.get("needs").ok_or_else(|| {
+    let needs = manifest.get("needs").ok_or_else(|| {
         MainError::Manifest(EngineError::InvalidResult(
             "manifest has no needs array".to_owned(),
         ))
-    })
+    })?;
+    if !needs.is_array() {
+        return Err(MainError::Manifest(EngineError::InvalidResult(
+            "manifest needs is not an array".to_owned(),
+        )));
+    }
+
+    Ok(needs)
 }
 
 /// Keep only barn's manifest failure reason when mapping the helper error.
@@ -109,7 +116,9 @@ fn manifest_error(error: barn_luau_stall::MainError) -> MainError {
 
 /// Load the plugin and serve one authenticated stall connection.
 ///
-/// This is the shipped wiring the framed test drives, so a dropped `judge`
+/// `pending` is what barn's handshake reader buffered past the `stall.start`
+/// reply; it is served ahead of any later socket bytes. This is the shipped
+/// wiring the framed test drives, so a dropped `judge`
 /// registration or a changed capability set fails that proof.
 ///
 /// # Errors
@@ -118,6 +127,7 @@ fn manifest_error(error: barn_luau_stall::MainError) -> MainError {
 pub async fn serve_plugin(
     folder: &Path,
     stream: tokio::net::UnixStream,
+    pending: Vec<u8>,
 ) -> Result<(), MainError> {
     let limits =
         Limits::new(MEMORY_BYTES, CALL_DEADLINE_MS).map_err(MainError::Limits)?;
@@ -137,7 +147,7 @@ pub async fn serve_plugin(
 
     trace(|| "chauffeur stall ready".to_owned());
 
-    serve(stream, sandbox, control_rx)
+    serve_with_pending(stream, pending, sandbox, control_rx)
         .await
         .map_err(MainError::Serve)
 }
@@ -395,6 +405,16 @@ mod tests {
         match manifest_needs(&json!({})) {
             Err(MainError::Manifest(EngineError::InvalidResult(reason))) => {
                 assert_eq!(reason, "manifest has no needs array");
+            }
+            other => panic!("expected a manifest error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn manifest_needs_rejects_a_non_array() {
+        match manifest_needs(&json!({ "needs": "judge" })) {
+            Err(MainError::Manifest(EngineError::InvalidResult(reason))) => {
+                assert_eq!(reason, "manifest needs is not an array");
             }
             other => panic!("expected a manifest error, got {other:?}"),
         }

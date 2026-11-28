@@ -1,8 +1,8 @@
 //! The shipped stall wiring driven through barn's real handshake and serve.
 //!
-//! The fake host waits for the handshake to be consumed before sending the
-//! hook frame. The pipelined case is covered by barn's own fix to its
-//! handshake reader, not by a second transport in Chauffeur.
+//! The fake host writes the `stall.start` reply and a hook frame in one
+//! write, so the frame lands in the handshake reader's buffer. The shipped
+//! `serve_plugin` must carry those bytes into barn's frame reader.
 #![allow(
     clippy::expect_used,
     clippy::panic,
@@ -18,6 +18,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use barn_luau_stall::serve::ServeError;
+use barn_stall::into_parts;
 use chauffeur_stall::{MainError, serve_plugin};
 use serde_json::{Value, json};
 
@@ -109,40 +110,27 @@ fn read_line(reader: &mut BufReader<UnixStream>) -> String {
     line
 }
 
-fn write_line(writer: &mut UnixStream, value: &Value) {
-    let mut line = serde_json::to_vec(value).expect("encode a framed line");
-    line.push(b'\n');
-    writer.write_all(&line).expect("write a framed line");
-}
-
 /// One real `issue.comment` hook frame, in barn's wire shape.
-fn write_hook_request(writer: &mut UnixStream) {
-    write_line(
-        writer,
-        &json!({
-            "type": "hook",
-            "id": 1,
-            "version": 1,
-            "hook": "eventBefore",
-            "call": {
-                "tool": "sourcefed",
-                "name": "eventBefore",
-                "input": {
-                    "kind": "issue.comment",
-                    "author": "alice",
-                    "body": "ready",
-                },
+fn hook_request() -> Value {
+    json!({
+        "type": "hook",
+        "id": 1,
+        "version": 1,
+        "hook": "eventBefore",
+        "call": {
+            "tool": "sourcefed",
+            "name": "eventBefore",
+            "input": {
+                "kind": "issue.comment",
+                "author": "alice",
+                "body": "ready",
             },
-        }),
-    );
+        },
+    })
 }
 
 /// Run the shipped `serve_plugin` over barn's real handshake.
-fn stall_side(
-    socket: PathBuf,
-    folder: PathBuf,
-    ready: mpsc::Sender<()>,
-) -> Result<(), String> {
+fn stall_side(socket: PathBuf, folder: PathBuf) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -152,32 +140,30 @@ fn stall_side(
         let (reader, _) =
             barn_stall::connect(&socket, "test-token", BTreeMap::new())
                 .map_err(|error| error.to_string())?;
-        let stream = reader.into_inner();
+        let (stream, pending) = into_parts(reader);
         stream
             .set_nonblocking(true)
             .map_err(|error| error.to_string())?;
         let stream = tokio::net::UnixStream::from_std(stream)
             .map_err(|error| error.to_string())?;
 
-        let _ = ready.send(());
-        serve_plugin(&folder, stream)
+        serve_plugin(&folder, stream, pending)
             .await
             .map_err(|error| error.to_string())
     })
 }
 
 #[test]
-fn shipped_serve_plugin_answers_a_framed_hook() {
+fn shipped_serve_plugin_serves_a_hook_frame_pipelined_with_the_reply() {
     let folder = PluginFolder::new();
     let socket = folder.socket();
     let listener = UnixListener::bind(&socket).expect("bind a fake barn socket");
     listener.set_nonblocking(true).expect("make accept bounded");
 
     let (done_tx, done_rx) = mpsc::channel();
-    let (ready_tx, ready_rx) = mpsc::channel();
     let client_folder = folder.path().to_path_buf();
     let client = std::thread::spawn(move || {
-        let result = stall_side(socket, client_folder, ready_tx);
+        let result = stall_side(socket, client_folder);
         let _ = done_tx.send(result);
     });
 
@@ -200,31 +186,33 @@ fn shipped_serve_plugin_answers_a_framed_hook() {
     assert_eq!(params.get("token"), Some(&json!("test-token")));
 
     let state = folder.path().to_str().expect("a UTF-8 plugin path");
-    write_line(
-        reader.get_mut(),
-        &json!({ "jsonrpc": "2.0", "id": 1, "result": { "state": state } }),
-    );
-    ready_rx
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the stall consumed the handshake reply");
-    write_hook_request(reader.get_mut());
+    let reply = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": { "state": state },
+    });
 
-    let reply: Value =
-        serde_json::from_str(&read_line(&mut reader)).expect("parse the hook reply");
+    // One write: the handshake reply and the first hook frame. A reader that
+    // keeps only its reply drops the frame; barn's into_parts hands the
+    // buffered remainder to serve.
+    let mut both = serde_json::to_vec(&reply).expect("encode the handshake reply");
+    both.push(b'\n');
+    let mut hook =
+        serde_json::to_vec(&hook_request()).expect("encode the hook frame");
+    hook.push(b'\n');
+    both.extend_from_slice(&hook);
+    reader
+        .get_mut()
+        .write_all(&both)
+        .expect("write the reply and hook frame together");
+
+    let mut verdict = String::new();
+    if let Err(error) = reader.read_line(&mut verdict) {
+        panic!("read the hook reply: {error}");
+    }
     assert_eq!(
-        reply,
-        json!({
-            "type": "hook",
-            "id": 1,
-            "outcome": {
-                "annotate": {
-                    "fields": {
-                        "chauffeurTriaged": true,
-                        "chauffeurOutcome": "allow",
-                    },
-                },
-            },
-        }),
+        verdict,
+        "{\"type\":\"hook\",\"id\":1,\"outcome\":{\"annotate\":{\"fields\":{\"chauffeurOutcome\":\"allow\",\"chauffeurTriaged\":true}}}}\n",
     );
 
     drop(reader);
