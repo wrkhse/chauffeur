@@ -126,17 +126,23 @@ fn write_line(writer: &mut UnixStream, value: &Value) {
     writer.write_all(&line).expect("write a framed line");
 }
 
-/// Spawn the stall from the target directory of the running test binary.
-/// A runtime path avoids a compile-time binary path going stale when a
-/// harness rebuilds the test tree.
+/// Find the binary from any target layout, including nextest's build dirs.
+fn binary_path() -> PathBuf {
+    let test_binary = std::env::current_exe().expect("the current test executable");
+
+    for directory in test_binary.ancestors().skip(1) {
+        let candidate = directory.join("chauffeur-stall");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+
+    panic!("could not find the chauffeur-stall binary");
+}
+/// Spawn the stall from the binary beside the test's target tree.
 fn spawn_stall(folder: &PluginFolder) -> (Stall, PathBuf) {
     let stderr = folder.path().join("child.stderr");
-    let binary = std::env::current_exe()
-        .expect("the current test executable")
-        .parent()
-        .and_then(Path::parent)
-        .expect("the target directory")
-        .join("chauffeur-stall");
+    let binary = binary_path();
     let child = Command::new(binary)
         .arg(folder.path())
         .env("BARN_SOCKET", folder.socket())
