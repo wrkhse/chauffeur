@@ -7,7 +7,7 @@
     clippy::panic,
     reason = "the test harness must name the exact setup step it failed"
 )]
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -80,7 +80,14 @@ struct Stall(Child);
 impl Drop for Stall {
     fn drop(&mut self) {
         let _ = self.0.kill();
-        let _ = self.0.wait();
+        let started = Instant::now();
+
+        while started.elapsed() <= Duration::from_secs(5) {
+            match self.0.try_wait() {
+                Ok(Some(_)) | Err(_) => return,
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
     }
 }
 
@@ -102,13 +109,14 @@ fn accept_with_deadline(listener: &UnixListener) -> UnixStream {
     }
 }
 
-fn read_line(reader: &mut BufReader<UnixStream>, stderr: &mut impl Read) -> String {
+fn read_line(reader: &mut BufReader<UnixStream>, stderr: &Path) -> String {
     let mut line = String::new();
+
     if let Err(error) = reader.read_line(&mut line) {
-        let mut diagnostic = String::new();
-        let _ = stderr.read_to_string(&mut diagnostic);
+        let diagnostic = std::fs::read_to_string(stderr).unwrap_or_default();
         panic!("read a framed line: {error}; child stderr: {diagnostic}");
     }
+
     line
 }
 
@@ -130,19 +138,25 @@ fn handshake_and_framed_hook_through_the_binary() {
         .env("BARN_SOCKET", &socket)
         .env("BARN_TOKEN", "test-token")
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::from(
+            std::fs::File::create(folder.path().join("child.stderr"))
+                .expect("create the child stderr file"),
+        ))
         .spawn()
         .expect("spawn the stall binary");
-    let mut stderr = child.stderr.take().expect("a child stderr pipe");
+    let stderr = folder.path().join("child.stderr");
     let _stall = Stall(child);
 
     let stream = accept_with_deadline(&listener);
     stream
         .set_read_timeout(Some(Duration::from_secs(30)))
         .expect("bound each read");
+    stream
+        .set_write_timeout(Some(Duration::from_secs(30)))
+        .expect("bound each write");
     let mut reader = BufReader::new(stream);
 
-    let start: Value = serde_json::from_str(&read_line(&mut reader, &mut stderr))
+    let start: Value = serde_json::from_str(&read_line(&mut reader, &stderr))
         .expect("parse stall.start");
     assert_eq!(start.get("jsonrpc"), Some(&json!("2.0")));
     assert_eq!(start.get("method"), Some(&json!("stall.start")));
@@ -176,7 +190,7 @@ fn handshake_and_framed_hook_through_the_binary() {
         }),
     );
 
-    let reply: Value = serde_json::from_str(&read_line(&mut reader, &mut stderr))
+    let reply: Value = serde_json::from_str(&read_line(&mut reader, &stderr))
         .expect("parse the hook reply");
     assert_eq!(
         reply,
