@@ -1,11 +1,146 @@
 //! The Chauffeur-owned judge capability for a barn Luau stall.
 
-use barn_luau::Capabilities;
+use std::fmt::{self, Formatter};
+use std::io;
+use std::path::{Path, PathBuf};
+
+use barn_luau::{Capabilities, EngineError, Limits, Sandbox};
+use barn_luau_stall::bridge::real_clock;
+use barn_luau_stall::capabilities_for;
+use barn_luau_stall::control::ControlBridge;
+use barn_luau_stall::serve::{ServeError, serve, trace};
+use barn_stall::client::ClientError;
 use chauffeur_judgment::{Engine, MAX_TEXT_BYTES, Request, RuleSet};
 use serde_json::{Value, json};
 
 /// The name the plugin calls as `ctx.judge(event)`.
 pub const JUDGE: &str = "judge";
+
+/// The memory budget of the serving sandbox.
+pub const MEMORY_BYTES: usize = 16 * 1024 * 1024;
+
+/// The call deadline, matching barn's drain budget.
+pub const CALL_DEADLINE_MS: u64 = barn_stall::DRAIN_DEADLINE_MS;
+
+/// Why the stall could not start or finish serving.
+#[derive(Debug)]
+pub enum MainError {
+    /// No plugin folder was supplied.
+    MissingFolder,
+    /// The plugin folder was not an absolute path.
+    RelativeFolder(PathBuf),
+    /// The stall could not authenticate to barn.
+    Client(ClientError),
+    /// The socket could not be handed to the async runtime.
+    Socket(io::Error),
+    /// The engine limits were invalid.
+    Limits(EngineError),
+    /// The plugin manifest could not be read or was malformed.
+    Manifest(EngineError),
+    /// The plugin could not be loaded into a sandbox.
+    Sandbox(EngineError),
+    /// The frame exchange failed.
+    Serve(ServeError),
+}
+
+impl fmt::Display for MainError {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingFolder => {
+                formatter.write_str("no plugin folder was supplied")
+            }
+            Self::RelativeFolder(folder) => {
+                write!(
+                    formatter,
+                    "plugin folder is not absolute: {}",
+                    folder.display()
+                )
+            }
+            Self::Client(error) => write!(formatter, "stall start failed: {error}"),
+            Self::Socket(error) => {
+                write!(formatter, "preparing the socket failed: {error}")
+            }
+            Self::Limits(error) => {
+                write!(formatter, "invalid engine limits: {error}")
+            }
+            Self::Manifest(error) => {
+                write!(formatter, "reading the plugin manifest failed: {error}")
+            }
+            Self::Sandbox(error) => {
+                write!(formatter, "loading the plugin failed: {error}")
+            }
+            Self::Serve(error) => {
+                write!(formatter, "serving frames failed: {error}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for MainError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Client(error) => Some(error),
+            Self::Socket(error) => Some(error),
+            Self::Limits(error) | Self::Manifest(error) | Self::Sandbox(error) => {
+                Some(error)
+            }
+            Self::Serve(error) => Some(error),
+            Self::MissingFolder | Self::RelativeFolder(_) => None,
+        }
+    }
+}
+
+/// The needs array of a manifest, or a named error when it is absent.
+fn manifest_needs(manifest: &Value) -> Result<&Value, MainError> {
+    manifest.get("needs").ok_or_else(|| {
+        MainError::Manifest(EngineError::InvalidResult(
+            "manifest has no needs array".to_owned(),
+        ))
+    })
+}
+
+/// Keep only barn's manifest failure reason when mapping the helper error.
+fn manifest_error(error: barn_luau_stall::MainError) -> MainError {
+    match error {
+        barn_luau_stall::MainError::Manifest(cause) => MainError::Manifest(cause),
+        other => MainError::Manifest(EngineError::InvalidResult(other.to_string())),
+    }
+}
+
+/// Load the plugin and serve one authenticated stall connection.
+///
+/// This is the shipped wiring the framed test drives, so a dropped `judge`
+/// registration or a changed capability set fails that proof.
+///
+/// # Errors
+///
+/// Returns a named startup or serving failure.
+pub async fn serve_plugin(
+    folder: &Path,
+    stream: tokio::net::UnixStream,
+) -> Result<(), MainError> {
+    let limits =
+        Limits::new(MEMORY_BYTES, CALL_DEADLINE_MS).map_err(MainError::Limits)?;
+    let (control, control_rx) = ControlBridge::new();
+
+    // A first sandbox reads the manifest; the serving sandbox gets the
+    // capabilities the plugin declared, plus Chauffeur's judge callback.
+    let probe = Sandbox::new(folder, limits, Capabilities::default(), real_clock())
+        .map_err(MainError::Sandbox)?;
+    let manifest = probe.manifest().map_err(MainError::Manifest)?;
+    let needs = manifest_needs(&manifest)?;
+    let mut capabilities =
+        capabilities_for(needs, control).map_err(manifest_error)?;
+    register_judge(&mut capabilities);
+    let sandbox = Sandbox::new(folder, limits, capabilities, real_clock())
+        .map_err(MainError::Sandbox)?;
+
+    trace(|| "chauffeur stall ready".to_owned());
+
+    serve(stream, sandbox, control_rx)
+        .await
+        .map_err(MainError::Serve)
+}
 
 /// Register the in-process judgment callback on a stall's capabilities.
 pub fn register_judge(capabilities: &mut Capabilities) {
@@ -253,5 +388,15 @@ mod tests {
             reason,
             format!("event evidence exceeds {MAX_TEXT_BYTES} bytes")
         );
+    }
+
+    #[test]
+    fn manifest_needs_names_a_missing_array() {
+        match manifest_needs(&json!({})) {
+            Err(MainError::Manifest(EngineError::InvalidResult(reason))) => {
+                assert_eq!(reason, "manifest has no needs array");
+            }
+            other => panic!("expected a manifest error, got {other:?}"),
+        }
     }
 }

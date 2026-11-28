@@ -1,17 +1,13 @@
 //! The shipped stall wiring driven through barn's real handshake and serve.
 //!
-//! The fake host writes the hook frame with the handshake reply, so bytes
-//! buffered by barn's `BufReader` must still reach `serve`.
+//! The fake host waits for the handshake to be consumed before sending the
+//! hook frame. The pipelined case is covered by barn's own fix to its
+//! handshake reader, not by a second transport in Chauffeur.
 #![allow(
     clippy::expect_used,
     clippy::panic,
     reason = "the test harness must name the exact setup step it failed"
 )]
-
-// Compile the binary's wiring into this harness too, so the proof exercises
-// the shipped `serve_plugin` rather than a copy of it.
-#[path = "../src/main.rs"]
-mod binary;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -22,6 +18,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use barn_luau_stall::serve::ServeError;
+use chauffeur_stall::serve_plugin;
 use serde_json::{Value, json};
 
 const PLUGIN: &str = r#"
@@ -140,8 +137,12 @@ fn write_hook_request(writer: &mut UnixStream) {
     );
 }
 
-/// Run the shipped startup wiring over barn's real handshake.
-fn stall_side(socket: PathBuf, folder: PathBuf) -> Result<(), String> {
+/// Run the shipped `serve_plugin` over barn's real handshake.
+fn stall_side(
+    socket: PathBuf,
+    folder: PathBuf,
+    ready: mpsc::Sender<()>,
+) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -151,23 +152,32 @@ fn stall_side(socket: PathBuf, folder: PathBuf) -> Result<(), String> {
         let (reader, _) =
             barn_stall::connect(&socket, "test-token", BTreeMap::new())
                 .map_err(|error| error.to_string())?;
-        binary::serve_plugin(&folder, reader)
+        let stream = reader.into_inner();
+        stream
+            .set_nonblocking(true)
+            .map_err(|error| error.to_string())?;
+        let stream = tokio::net::UnixStream::from_std(stream)
+            .map_err(|error| error.to_string())?;
+
+        let _ = ready.send(());
+        serve_plugin(&folder, stream)
             .await
             .map_err(|error| error.to_string())
     })
 }
 
 #[test]
-fn shipped_stall_wiring_answers_a_pipelined_hook() {
+fn shipped_serve_plugin_answers_a_framed_hook() {
     let folder = PluginFolder::new();
     let socket = folder.socket();
     let listener = UnixListener::bind(&socket).expect("bind a fake barn socket");
     listener.set_nonblocking(true).expect("make accept bounded");
 
     let (done_tx, done_rx) = mpsc::channel();
+    let (ready_tx, ready_rx) = mpsc::channel();
     let client_folder = folder.path().to_path_buf();
     let client = std::thread::spawn(move || {
-        let result = stall_side(socket, client_folder);
+        let result = stall_side(socket, client_folder, ready_tx);
         let _ = done_tx.send(result);
     });
 
@@ -194,8 +204,9 @@ fn shipped_stall_wiring_answers_a_pipelined_hook() {
         reader.get_mut(),
         &json!({ "jsonrpc": "2.0", "id": 1, "result": { "state": state } }),
     );
-    // Pipelined on purpose: the handshake reader may buffer this frame, and
-    // the shipped wiring must still hand it to `serve`.
+    ready_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the stall consumed the handshake reply");
     write_hook_request(reader.get_mut());
 
     let reply: Value =
