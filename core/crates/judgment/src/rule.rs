@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::rules::ShellGuard;
+use crate::rules::{ShellGuard, Triage};
 use crate::verdict::MAX_RULE_NAME_BYTES;
 use crate::{Request, Trace, Verdict};
 
@@ -103,7 +103,7 @@ impl RuleSet {
     #[must_use]
     pub fn builtin() -> Self {
         Self {
-            rules: vec![Box::new(ShellGuard)],
+            rules: vec![Box::new(ShellGuard), Box::new(Triage)],
         }
     }
 }
@@ -238,6 +238,6 @@ mod tests {
 
     #[test]
     fn builtin_contains_the_shell_guard() {
-        assert_eq!(RuleSet::builtin().names(), vec!["shell-guard"]);
+        assert_eq!(RuleSet::builtin().names(), vec!["shell-guard", "triage"]);
     }
 }
