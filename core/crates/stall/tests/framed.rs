@@ -154,7 +154,7 @@ fn stall_side(socket: PathBuf, folder: PathBuf) -> Result<(), String> {
         let _ = serve(stream, sandbox, control_rx).await;
 
         Ok(())
-    });
+    })
 }
 
 /// One real `issue.comment` hook frame, in barn's wire shape.
