@@ -359,8 +359,7 @@ jobs:
       - name: Enforce review verdict
         if: >-
           always() && steps.core_checks.outcome == 'success' &&
-          steps.carry_forward.outputs.carried != 'true' &&
-          steps.post_review.outcome == 'success'
+          (steps.carry_forward.outputs.carried == 'true' || steps.post_review.outcome == 'success')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
