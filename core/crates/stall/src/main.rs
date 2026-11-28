@@ -126,11 +126,15 @@ fn manifest_error(error: barn_luau_stall::MainError) -> MainError {
 
 /// The arguments `main` starts from.
 ///
-/// Under `cfg(test)` a relative folder is injected, so calling `main` from a
-/// unit test can never open a real barn socket or spend a single-use token.
+/// Under `cfg(test)` a program name and a relative folder are injected, so
+/// `folder_from_args` fails before `from_env` can read the host environment.
 #[cfg(test)]
 fn startup_args() -> impl Iterator<Item = OsString> {
-    std::iter::once(OsString::from("relative/plugin"))
+    [
+        OsString::from("chauffeur-stall"),
+        OsString::from("relative/plugin"),
+    ]
+    .into_iter()
 }
 
 #[cfg(not(test))]
@@ -307,10 +311,15 @@ mod tests {
 
     #[test]
     fn main_reports_a_startup_failure() {
-        // `startup_args` injects a relative folder under `cfg(test)`, so
-        // this never reads the host's real arguments or environment.
-        // Stubbing `main` or `run` with `Ok(())` would swallow the failure.
-        assert!(super::main().is_err(), "main must report the failure");
+        // The injected relative folder fails before `from_env` is called,
+        // so this never reads the host's arguments or environment.
+        // A stubbed `main` or `run` returning `Ok(())` fails the match.
+        match super::main().unwrap_err() {
+            MainError::RelativeFolder(folder) => {
+                assert_eq!(folder, PathBuf::from("relative/plugin"));
+            }
+            other => panic!("expected a relative-folder error, got {other:?}"),
+        }
     }
 
     #[test]
