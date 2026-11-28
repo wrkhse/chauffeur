@@ -42,7 +42,9 @@ enum MainError {
 impl fmt::Display for MainError {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MissingFolder => formatter.write_str("no plugin folder was supplied"),
+            Self::MissingFolder => {
+                formatter.write_str("no plugin folder was supplied")
+            }
             Self::RelativeFolder(folder) => {
                 write!(
                     formatter,
@@ -51,10 +53,18 @@ impl fmt::Display for MainError {
                 )
             }
             Self::Client(error) => write!(formatter, "stall start failed: {error}"),
-            Self::Socket(error) => write!(formatter, "preparing the socket failed: {error}"),
-            Self::Limits(error) => write!(formatter, "invalid engine limits: {error}"),
-            Self::Sandbox(error) => write!(formatter, "loading the plugin failed: {error}"),
-            Self::Serve(error) => write!(formatter, "serving frames failed: {error}"),
+            Self::Socket(error) => {
+                write!(formatter, "preparing the socket failed: {error}")
+            }
+            Self::Limits(error) => {
+                write!(formatter, "invalid engine limits: {error}")
+            }
+            Self::Sandbox(error) => {
+                write!(formatter, "loading the plugin failed: {error}")
+            }
+            Self::Serve(error) => {
+                write!(formatter, "serving frames failed: {error}")
+            }
         }
     }
 }
@@ -72,7 +82,9 @@ impl std::error::Error for MainError {
 }
 
 /// Resolve the plugin folder from process arguments, program name first.
-fn folder_from_args(mut args: impl Iterator<Item = OsString>) -> Result<PathBuf, MainError> {
+fn folder_from_args(
+    mut args: impl Iterator<Item = OsString>,
+) -> Result<PathBuf, MainError> {
     let folder = args
         .nth(1)
         .map(PathBuf::from)
@@ -93,13 +105,15 @@ async fn run() -> Result<(), MainError> {
     let (stream, _) = from_env(declared_jobs).map_err(MainError::Client)?;
     let socket = stream.into_inner();
     socket.set_nonblocking(true).map_err(MainError::Socket)?;
-    let stream = tokio::net::UnixStream::from_std(socket).map_err(MainError::Socket)?;
+    let stream =
+        tokio::net::UnixStream::from_std(socket).map_err(MainError::Socket)?;
 
-    let limits = Limits::new(MEMORY_BYTES, CALL_DEADLINE_MS).map_err(MainError::Limits)?;
+    let limits =
+        Limits::new(MEMORY_BYTES, CALL_DEADLINE_MS).map_err(MainError::Limits)?;
     let mut capabilities = Capabilities::default();
     register_judge(&mut capabilities);
-    let sandbox =
-        Sandbox::new(&folder, limits, capabilities, real_clock()).map_err(MainError::Sandbox)?;
+    let sandbox = Sandbox::new(&folder, limits, capabilities, real_clock())
+        .map_err(MainError::Sandbox)?;
 
     // The plugin declares no control needs, so no control call can reach
     // the host; the receiver still lets the serve loop drain that channel.
@@ -107,7 +121,9 @@ async fn run() -> Result<(), MainError> {
 
     trace(|| "chauffeur stall ready".to_owned());
 
-    serve(stream, sandbox, control_rx).await.map_err(MainError::Serve)
+    serve(stream, sandbox, control_rx)
+        .await
+        .map_err(MainError::Serve)
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -126,7 +142,7 @@ mod tests {
     use barn_luau_stall::serve::ServeError;
     use barn_stall::client::ClientError;
 
-    use super::{CALL_DEADLINE_MS, MainError, MEMORY_BYTES, folder_from_args, main};
+    use super::{CALL_DEADLINE_MS, MEMORY_BYTES, MainError, folder_from_args, main};
 
     #[test]
     fn memory_budget_is_sixteen_mib() {
