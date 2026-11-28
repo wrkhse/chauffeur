@@ -19,6 +19,9 @@ pub fn register_judge(capabilities: &mut Capabilities) {
 
 /// Convert one hook event into the bounded request the contract accepts.
 ///
+/// sourcefed's eventBefore call sends `session_id: None` and its Event has
+/// no session, so a missing session uses the literal `sourcefed`.
+///
 /// # Errors
 ///
 /// Returns a named reason when the event's evidence exceeds the request
@@ -48,7 +51,6 @@ pub fn event_request_json(event: &Value) -> Result<String, String> {
 
     serde_json::to_string(&request).map_err(|error| error.to_string())
 }
-
 #[cfg(test)]
 mod tests {
     use std::env;
@@ -58,13 +60,12 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use barn_luau::Capabilities;
     use barn_luau::api::{Invocation, Outcome};
-    use barn_luau::{Clock, Limits, Sandbox};
+    use barn_luau::{Capabilities, Clock, EngineError, Limits, Sandbox};
     use chauffeur_judgment::{MAX_TEXT_BYTES, Request};
-    use serde_json::json;
+    use serde_json::{Value, json};
 
-    use super::{JUDGE, event_request_json, register_judge};
+    use super::{event_request_json, register_judge};
 
     const PLUGIN: &str = r#"
     return {
@@ -73,8 +74,12 @@ mod tests {
       eventBefore = function(event, ctx)
         local judgment = ctx.judge(event)
         local outcome = judgment.verdict and judgment.verdict.outcome
+        if not outcome then outcome = "ask" end
         if outcome == "deny" then return ctx.drop() end
-        return ctx.annotate({ chauffeurOutcome = outcome })
+        return ctx.annotate({
+          chauffeurTriaged = true,
+          chauffeurOutcome = outcome,
+        })
       end,
     }
     "#;
@@ -82,7 +87,7 @@ mod tests {
     struct Fixture(PathBuf);
 
     impl Fixture {
-        fn new(plugin: &str) -> Self {
+        fn new() -> Self {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = env::temp_dir().join(format!(
@@ -90,7 +95,7 @@ mod tests {
                 process::id(),
             ));
             fs::create_dir_all(&path).expect("create plugin folder");
-            fs::write(path.join("plugin.luau"), plugin).expect("write plugin");
+            fs::write(path.join("plugin.luau"), PLUGIN).expect("write plugin");
 
             Self(path)
         }
@@ -108,6 +113,7 @@ mod tests {
         }
     }
 
+    #[derive(Debug)]
     struct TestClock;
 
     impl Clock for TestClock {
@@ -116,38 +122,21 @@ mod tests {
         }
     }
 
-    #[test]
-    fn converts_an_event_to_a_bounded_request() {
-        let event = json!({
-            "author": "dependabot[bot]",
-            "body": "bump",
-            "kind": "issue_comment",
-            "session_id": "s1",
-        });
+    fn event(author: Option<&str>, body: Option<&str>) -> Value {
+        let mut value = json!({ "kind": "issue_comment" });
 
-        let json = event_request_json(&event).expect("request JSON");
-        let request = Request::parse(&json).expect("parse request");
+        if let Some(author) = author {
+            value["author"] = json!(author);
+        }
+        if let Some(body) = body {
+            value["body"] = json!(body);
+        }
 
-        assert_eq!(request.hook(), "sourcefed.event");
-        assert_eq!(request.session(), "s1");
-        assert_eq!(request.field("author"), Some(&json!("dependabot[bot]")));
-        assert_eq!(request.field("body"), Some(&json!("bump")));
-        assert!(request.evidence().contains_key("event"));
+        value
     }
 
-    #[test]
-    fn refuses_an_oversize_event() {
-        let event = json!({ "body": "x".repeat(MAX_TEXT_BYTES) });
-
-        assert_eq!(
-            event_request_json(&event),
-            Err(format!("event evidence exceeds {MAX_TEXT_BYTES} bytes")),
-        );
-    }
-
-    #[test]
-    fn judge_capability_drops_a_known_bot_event() {
-        let fixture = Fixture::new(PLUGIN);
+    fn hook(payload: Value) -> Result<Outcome, EngineError> {
+        let fixture = Fixture::new();
         let limits = Limits::new(16 * 1024 * 1024, 500).expect("limits");
         let mut capabilities = Capabilities::default();
         register_judge(&mut capabilities);
@@ -161,18 +150,102 @@ mod tests {
         .expect("sandbox");
         let invocation = Invocation {
             hook: "eventBefore".to_owned(),
-            payload: json!({
-                "author": "dependabot[bot]",
-                "body": "bump",
-                "session_id": "s1",
-            }),
+            payload,
             context: json!({}),
         };
 
-        assert_eq!(JUDGE, "judge");
-        assert!(matches!(
-            sandbox.hook(&invocation, 500).expect("hook outcome"),
-            Outcome::Drop
-        ));
+        sandbox.hook(&invocation, 500)
+    }
+
+    fn annotated(payload: Value) -> Value {
+        let outcome = hook(payload).expect("hook outcome");
+        let Outcome::Annotate { fields } = outcome else {
+            panic!("expected annotate");
+        };
+
+        Value::Object(fields)
+    }
+
+    #[test]
+    fn converts_an_event_to_a_bounded_request() {
+        let event = event(Some("dependabot[bot]"), Some("bump"));
+
+        let json = event_request_json(&event).expect("request JSON");
+        let request = Request::parse(&json).expect("parse request");
+
+        assert_eq!(request.hook(), "sourcefed.event");
+        assert_eq!(request.session(), "sourcefed");
+        assert_eq!(request.field("author"), Some(&json!("dependabot[bot]")));
+        assert_eq!(request.field("body"), Some(&json!("bump")));
+        assert_eq!(request.field("kind"), Some(&json!("issue_comment")));
+        assert_eq!(
+            request.evidence().get("event"),
+            Some(&event.to_string()),
+        );
+    }
+
+    #[test]
+    fn accepts_the_exact_evidence_limit() {
+        let base = json!({ "body": "" }).to_string().len();
+        let exact = json!({ "body": "x".repeat(MAX_TEXT_BYTES - base) });
+        let over = json!({ "body": "x".repeat(MAX_TEXT_BYTES - base + 1) });
+
+        assert_eq!(exact.to_string().len(), MAX_TEXT_BYTES);
+        assert!(event_request_json(&exact).is_ok());
+        assert_eq!(
+            event_request_json(&over),
+            Err(format!("event evidence exceeds {MAX_TEXT_BYTES} bytes")),
+        );
+    }
+
+    #[test]
+    fn drops_a_known_bot_event() {
+        let payload = event(Some("dependabot[bot]"), Some("bump"));
+
+        assert!(matches!(hook(payload), Ok(Outcome::Drop)));
+    }
+
+    #[test]
+    fn annotates_a_person_event() {
+        let payload = event(Some("alice"), Some("ready"));
+
+        assert_eq!(
+            annotated(payload),
+            json!({
+                "chauffeurTriaged": true,
+                "chauffeurOutcome": "allow",
+            }),
+        );
+    }
+
+    #[test]
+    fn annotates_an_ambiguous_author_for_review() {
+        let missing = event(None, Some("ready"));
+        let non_string = json!({ "author": 7, "body": "ready" });
+
+        for payload in [missing, non_string] {
+            assert_eq!(
+                annotated(payload)["chauffeurOutcome"],
+                json!("ask"),
+            );
+        }
+    }
+
+    #[test]
+    fn annotates_a_missing_body_for_review() {
+        let payload = event(Some("alice"), None);
+
+        assert_eq!(annotated(payload)["chauffeurOutcome"], json!("ask"));
+    }
+
+    #[test]
+    fn refuses_an_oversize_event_with_a_named_error() {
+        let payload = json!({ "body": "x".repeat(MAX_TEXT_BYTES) });
+
+        let Err(EngineError::Capability { name, reason }) = hook(payload) else {
+            panic!("expected a capability error");
+        };
+        assert_eq!(name, "judge");
+        assert_eq!(reason, format!("event evidence exceeds {MAX_TEXT_BYTES} bytes"));
     }
 }
