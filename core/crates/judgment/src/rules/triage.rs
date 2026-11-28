@@ -3,8 +3,8 @@
 //! `Triage` reads `body` and `author` from a subject and gives an opinion
 //! in this order:
 //!
-//! - **Deny:** an empty body, or the authors `github-actions[bot]` and
-//!   `dependabot[bot]`.
+//! - **Deny:** an empty or whitespace-only body, or a known bot author
+//!   compared without regard to ASCII case.
 //! - **Ask:** a missing author, or an author whose lowercase name ends with
 //!   `[bot]`.
 //! - **Allow:** any other author with a non-empty body.
@@ -37,7 +37,7 @@ impl Rule for Triage {
         let body = request.field("body")?.as_str()?;
         let author = request.field("author").and_then(Value::as_str);
 
-        let (outcome, reason) = if body.is_empty() {
+        let (outcome, reason) = if body.trim().is_empty() {
             (Outcome::Deny, DENY_EMPTY)
         } else if author.is_some_and(is_known_bot) {
             (Outcome::Deny, DENY_KNOWN_BOT)
@@ -58,7 +58,8 @@ impl Rule for Triage {
 
 /// Whether the author is one of the bots this rule knows by name.
 fn is_known_bot(author: &str) -> bool {
-    matches!(author, "github-actions[bot]" | "dependabot[bot]")
+    author.eq_ignore_ascii_case("github-actions[bot]")
+        || author.eq_ignore_ascii_case("dependabot[bot]")
 }
 
 /// Whether the author's lowercase name ends in the bot suffix.
@@ -82,8 +83,20 @@ mod tests {
     }
 
     #[test]
+    fn denies_a_whitespace_only_body() {
+        let subject = subject(" \n\t", Some("alice"));
+
+        assert_opinion(&subject, Outcome::Deny, DENY_EMPTY);
+    }
+
+    #[test]
     fn denies_known_bot_authors() {
-        for author in ["github-actions[bot]", "dependabot[bot]"] {
+        for author in [
+            "github-actions[bot]",
+            "dependabot[bot]",
+            "Dependabot[bot]",
+            "GITHUB-ACTIONS[BOT]",
+        ] {
             let subject = subject("release is ready", Some(author));
 
             assert_opinion(&subject, Outcome::Deny, DENY_KNOWN_BOT);

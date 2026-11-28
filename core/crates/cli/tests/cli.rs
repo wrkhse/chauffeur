@@ -200,7 +200,10 @@ fn denies_a_recursive_root_removal() {
 fn lists_the_builtin_rules() {
     let state = Scratch::new();
 
-    assert_eq!(stdout(&state.run(&["rules"], None)), "shell-guard\ntriage\n");
+    assert_eq!(
+        stdout(&state.run(&["rules"], None)),
+        "shell-guard\ntriage\n"
+    );
 }
 
 #[test]
