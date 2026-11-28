@@ -7,7 +7,7 @@
     clippy::panic,
     reason = "the test harness must name the exact setup step it failed"
 )]
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -102,9 +102,13 @@ fn accept_with_deadline(listener: &UnixListener) -> UnixStream {
     }
 }
 
-fn read_line(reader: &mut BufReader<UnixStream>) -> String {
+fn read_line(reader: &mut BufReader<UnixStream>, stderr: &mut impl Read) -> String {
     let mut line = String::new();
-    reader.read_line(&mut line).expect("read a framed line");
+    if let Err(error) = reader.read_line(&mut line) {
+        let mut diagnostic = String::new();
+        let _ = stderr.read_to_string(&mut diagnostic);
+        panic!("read a framed line: {error}; child stderr: {diagnostic}");
+    }
     line
 }
 
@@ -121,14 +125,15 @@ fn handshake_and_framed_hook_through_the_binary() {
     let listener = UnixListener::bind(&socket).expect("bind a fake barn socket");
     listener.set_nonblocking(true).expect("make accept bounded");
 
-    let child = Command::new(env!("CARGO_BIN_EXE_chauffeur-stall"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_chauffeur-stall"))
         .arg(folder.path())
         .env("BARN_SOCKET", &socket)
         .env("BARN_TOKEN", "test-token")
         .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("spawn the stall binary");
+    let mut stderr = child.stderr.take().expect("a child stderr pipe");
     let _stall = Stall(child);
 
     let stream = accept_with_deadline(&listener);
@@ -138,7 +143,8 @@ fn handshake_and_framed_hook_through_the_binary() {
     let mut reader = BufReader::new(stream);
 
     let start: Value =
-        serde_json::from_str(&read_line(&mut reader)).expect("parse stall.start");
+        serde_json::from_str(&read_line(&mut reader, &mut stderr))
+            .expect("parse stall.start");
     assert_eq!(start.get("jsonrpc"), Some(&json!("2.0")));
     assert_eq!(start.get("method"), Some(&json!("stall.start")));
     assert_eq!(start.get("id"), Some(&json!(1)));
@@ -172,7 +178,8 @@ fn handshake_and_framed_hook_through_the_binary() {
     );
 
     let reply: Value =
-        serde_json::from_str(&read_line(&mut reader)).expect("parse the hook reply");
+        serde_json::from_str(&read_line(&mut reader, &mut stderr))
+            .expect("parse the hook reply");
     assert_eq!(
         reply,
         json!({
