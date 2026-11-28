@@ -205,12 +205,11 @@ fn answer_handshake(
         &json!({ "jsonrpc": "2.0", "id": 1, "result": { "state": state } }),
     );
 
-    if ready.recv_timeout(Duration::from_secs(10)).is_err() {
-        panic!(
-            "the stall side did not finish the handshake; {}",
-            stall_cause(done)
-        );
-    }
+    assert!(
+        ready.recv_timeout(Duration::from_secs(10)).is_ok(),
+        "the stall side did not finish the handshake; {}",
+        stall_cause(done),
+    );
 }
 
 #[test]
