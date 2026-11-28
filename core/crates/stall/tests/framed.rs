@@ -125,16 +125,22 @@ fn write_line(writer: &mut UnixStream, value: &Value) {
 }
 
 /// Run the stall side: barn's handshake, then its serve loop with judge.
-fn stall_side(socket: PathBuf, folder: PathBuf) -> Result<(), String> {
+fn stall_side(
+    socket: PathBuf,
+    folder: PathBuf,
+    ready: mpsc::Sender<()>,
+) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| error.to_string())?;
 
-    runtime.block_on(async {
+    runtime.block_on(async move {
         let (reader, _) =
             barn_stall::connect(&socket, "test-token", BTreeMap::new())
                 .map_err(|error| error.to_string())?;
+        let _ = ready.send(());
+
         let stream = reader.into_inner();
         stream
             .set_nonblocking(true)
@@ -179,6 +185,31 @@ fn write_hook_request(writer: &mut UnixStream) {
     );
 }
 
+/// Answer `stall.start`, then wait until the stall consumed that reply.
+///
+/// The handshake reads through a `BufReader`; writing the hook frame before
+/// it is consumed can buffer the frame into that reader, and `into_inner()`
+/// would drop it before `serve` sees it.
+fn answer_handshake(
+    writer: &mut UnixStream,
+    state: &str,
+    ready: &mpsc::Receiver<()>,
+    done: &mpsc::Receiver<Result<(), String>>,
+) {
+    write_line(
+        writer,
+        &json!({ "jsonrpc": "2.0", "id": 1, "result": { "state": state } }),
+    );
+
+    if ready.recv_timeout(Duration::from_secs(10)).is_err() {
+        let cause = match done.try_recv() {
+            Ok(Err(message)) => format!("stall side: {message}"),
+            _ => String::new(),
+        };
+        panic!("the stall side did not finish the handshake; {cause}");
+    }
+}
+
 #[test]
 fn handshake_and_framed_hook_through_the_stall() {
     let folder = PluginFolder::new();
@@ -187,10 +218,10 @@ fn handshake_and_framed_hook_through_the_stall() {
     listener.set_nonblocking(true).expect("make accept bounded");
 
     let (done_tx, done_rx) = mpsc::channel::<Result<(), String>>();
-    let client_socket = socket.clone();
+    let (ready_tx, ready_rx) = mpsc::channel::<()>();
     let client_folder = folder.path().to_path_buf();
     let client = std::thread::spawn(move || {
-        let result = stall_side(client_socket, client_folder);
+        let result = stall_side(socket, client_folder, ready_tx);
         let _ = done_tx.send(result);
     });
 
@@ -213,10 +244,7 @@ fn handshake_and_framed_hook_through_the_stall() {
     assert_eq!(params.get("token"), Some(&json!("test-token")));
 
     let state = folder.path().to_str().expect("a UTF-8 plugin path");
-    write_line(
-        reader.get_mut(),
-        &json!({ "jsonrpc": "2.0", "id": 1, "result": { "state": state } }),
-    );
+    answer_handshake(reader.get_mut(), state, &ready_rx, &done_rx);
 
     write_hook_request(reader.get_mut());
 
@@ -242,7 +270,7 @@ fn handshake_and_framed_hook_through_the_stall() {
     match done_rx.recv_timeout(Duration::from_secs(10)) {
         Ok(Ok(())) => {}
         Ok(Err(message)) => panic!("stall side failed: {message}"),
-        Err(_) => panic!("the stall side did not finish"),
+        Err(error) => panic!("the stall side did not finish: {error}"),
     }
     let _ = client.join();
 }
