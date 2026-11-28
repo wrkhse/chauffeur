@@ -124,9 +124,23 @@ fn manifest_error(error: barn_luau_stall::MainError) -> MainError {
     }
 }
 
+/// The arguments `main` starts from.
+///
+/// Under `cfg(test)` a relative folder is injected, so calling `main` from a
+/// unit test can never open a real barn socket or spend a single-use token.
+#[cfg(test)]
+fn startup_args() -> impl Iterator<Item = OsString> {
+    std::iter::once(OsString::from("relative/plugin"))
+}
+
+#[cfg(not(test))]
+fn startup_args() -> std::env::ArgsOs {
+    std::env::args_os()
+}
+
 /// Authenticate to barn, load the plugin and serve its framed requests.
 async fn run() -> Result<(), MainError> {
-    let folder = folder_from_args(std::env::args_os())?;
+    let folder = folder_from_args(startup_args())?;
 
     // `from_env` reads BARN_SOCKET and BARN_TOKEN; no jobs are declared.
     let declared_jobs = BTreeMap::new();
@@ -293,16 +307,9 @@ mod tests {
 
     #[test]
     fn main_reports_a_startup_failure() {
-        // `main` reads the real process arguments and environment. Off CI
-        // those can name a live socket and spend a single-use token, so
-        // only run the entry point where the barn socket is known absent.
-        if std::env::var_os("CI").is_none() {
-            return;
-        }
-
-        // CI's harness supplies no usable plugin folder and sets no barn
-        // socket, so every entry path fails. Stubbing `main` or `run` with
-        // `Ok(())` would swallow that failure.
+        // `startup_args` injects a relative folder under `cfg(test)`, so
+        // this never reads the host's real arguments or environment.
+        // Stubbing `main` or `run` with `Ok(())` would swallow the failure.
         assert!(super::main().is_err(), "main must report the failure");
     }
 
