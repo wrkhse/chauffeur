@@ -1,8 +1,10 @@
-//! The Chauffeur stall binary, installed beside barn as `barn-luau-stall`.
+//! The Chauffeur stall binary.
 //!
 //! It authenticates to barn with the single-use handshake, loads one plugin
 //! into a sandbox whose `judge` capability is Chauffeur's in-process judgment
-//! contract, and serves barn's framed requests through barn-luau-stall.
+//! contract, and serves barn's framed requests through barn-luau-stall. The
+//! binary is named `chauffeur-stall`; it never shadows barn's own
+//! `barn-luau-stall` runtime.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -12,10 +14,12 @@ use std::path::PathBuf;
 
 use barn_luau::{Capabilities, EngineError, Limits, Sandbox};
 use barn_luau_stall::bridge::real_clock;
+use barn_luau_stall::capabilities_for;
 use barn_luau_stall::control::ControlBridge;
 use barn_luau_stall::serve::{ServeError, serve, trace};
 use barn_stall::client::{ClientError, from_env};
 use chauffeur_stall::register_judge;
+use serde_json::Value;
 
 const MEMORY_BYTES: usize = 16 * 1024 * 1024;
 const CALL_DEADLINE_MS: u64 = barn_stall::DRAIN_DEADLINE_MS;
@@ -33,6 +37,8 @@ enum MainError {
     Socket(io::Error),
     /// The engine limits were invalid.
     Limits(EngineError),
+    /// The plugin manifest could not be read or was malformed.
+    Manifest(EngineError),
     /// The plugin could not be loaded into a sandbox.
     Sandbox(EngineError),
     /// The frame exchange failed.
@@ -59,6 +65,9 @@ impl fmt::Display for MainError {
             Self::Limits(error) => {
                 write!(formatter, "invalid engine limits: {error}")
             }
+            Self::Manifest(error) => {
+                write!(formatter, "reading the plugin manifest failed: {error}")
+            }
             Self::Sandbox(error) => {
                 write!(formatter, "loading the plugin failed: {error}")
             }
@@ -74,7 +83,7 @@ impl std::error::Error for MainError {
         match self {
             Self::Client(error) => Some(error),
             Self::Socket(error) => Some(error),
-            Self::Limits(error) | Self::Sandbox(error) => Some(error),
+            Self::Limits(error) | Self::Manifest(error) | Self::Sandbox(error) => Some(error),
             Self::Serve(error) => Some(error),
             Self::MissingFolder | Self::RelativeFolder(_) => None,
         }
@@ -96,6 +105,23 @@ fn folder_from_args(
     Ok(folder)
 }
 
+/// The needs array of a manifest, or a named error when it is absent.
+fn manifest_needs(manifest: &Value) -> Result<&Value, MainError> {
+    manifest.get("needs").ok_or_else(|| {
+        MainError::Manifest(EngineError::InvalidResult(
+            "manifest has no needs array".to_owned(),
+        ))
+    })
+}
+
+/// Keep only barn's manifest failure reason when mapping the helper error.
+fn manifest_error(error: barn_luau_stall::MainError) -> MainError {
+    match error {
+        barn_luau_stall::MainError::Manifest(cause) => MainError::Manifest(cause),
+        other => MainError::Manifest(EngineError::InvalidResult(other.to_string())),
+    }
+}
+
 /// Authenticate to barn, load the plugin and serve its framed requests.
 async fn run() -> Result<(), MainError> {
     let folder = folder_from_args(std::env::args_os())?;
@@ -110,14 +136,18 @@ async fn run() -> Result<(), MainError> {
 
     let limits =
         Limits::new(MEMORY_BYTES, CALL_DEADLINE_MS).map_err(MainError::Limits)?;
-    let mut capabilities = Capabilities::default();
+    let (bridge, control_rx) = ControlBridge::new();
+
+    // A first sandbox reads the manifest; the serving sandbox gets the
+    // capabilities the plugin declared, plus Chauffeur's judge callback.
+    let probe = Sandbox::new(&folder, limits, Capabilities::default(), real_clock())
+        .map_err(MainError::Sandbox)?;
+    let manifest = probe.manifest().map_err(MainError::Manifest)?;
+    let needs = manifest_needs(&manifest)?;
+    let mut capabilities = capabilities_for(needs, bridge).map_err(manifest_error)?;
     register_judge(&mut capabilities);
     let sandbox = Sandbox::new(&folder, limits, capabilities, real_clock())
         .map_err(MainError::Sandbox)?;
-
-    // The plugin declares no control needs, so no control call can reach
-    // the host; the receiver still lets the serve loop drain that channel.
-    let (_bridge, control_rx) = ControlBridge::new();
 
     trace(|| "chauffeur stall ready".to_owned());
 
@@ -141,8 +171,9 @@ mod tests {
     use barn_luau::EngineError;
     use barn_luau_stall::serve::ServeError;
     use barn_stall::client::ClientError;
+    use serde_json::json;
 
-    use super::{CALL_DEADLINE_MS, MEMORY_BYTES, MainError, folder_from_args, main};
+    use super::{CALL_DEADLINE_MS, MEMORY_BYTES, MainError, folder_from_args, manifest_needs};
 
     #[test]
     fn memory_budget_is_sixteen_mib() {
@@ -236,7 +267,7 @@ mod tests {
         let relative = PathBuf::from("relative/plugin");
 
         match folder_from_args(
-            [OsString::from("barn-luau-stall"), relative.clone().into()].into_iter(),
+            [OsString::from("chauffeur-stall"), relative.clone().into()].into_iter(),
         ) {
             Err(MainError::RelativeFolder(folder)) => assert_eq!(folder, relative),
             other => panic!("expected a relative-folder error, got {other:?}"),
@@ -248,21 +279,20 @@ mod tests {
         let absolute = PathBuf::from("/plugins/demo");
 
         let folder = folder_from_args(
-            [OsString::from("barn-luau-stall"), absolute.clone().into()].into_iter(),
+            [OsString::from("chauffeur-stall"), absolute.clone().into()].into_iter(),
         )
         .expect("an absolute folder is accepted");
 
         assert_eq!(folder, absolute);
     }
 
-    // CI only: with no plugin folder or handshake in a test process, success
-    // can only come from a mutant that replaces the whole body of `main`.
     #[test]
-    fn main_never_reports_success_in_ci() {
-        if std::env::var_os("CI").is_none() {
-            return;
+    fn manifest_needs_names_a_missing_array() {
+        match manifest_needs(&json!({})) {
+            Err(MainError::Manifest(EngineError::InvalidResult(reason))) => {
+                assert_eq!(reason, "manifest has no needs array");
+            }
+            other => panic!("expected a manifest error, got {other:?}"),
         }
-
-        assert!(!matches!(main(), Ok(())));
     }
 }

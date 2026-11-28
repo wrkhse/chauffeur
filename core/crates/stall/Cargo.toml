@@ -19,5 +19,5 @@ tokio.workspace = true
 workspace = true
 
 [[bin]]
-name = "barn-luau-stall"
+name = "chauffeur-stall"
 path = "src/main.rs"

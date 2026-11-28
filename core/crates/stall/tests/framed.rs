@@ -1,0 +1,183 @@
+//! A real handshake and framed hook request through the stall binary.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+const PLUGIN: &str = r#"
+return {
+  name = 'chauffeur-triage-framed',
+  tools = {},
+  eventBefore = function(event, ctx)
+    local judgment = ctx.judge(event)
+    local verdict = judgment.verdict
+    local outcome = "ask"
+    if type(verdict) == "table" and verdict.outcome then
+      outcome = verdict.outcome
+    end
+    if outcome == "deny" then return ctx.drop() end
+    return ctx.annotate({
+      chauffeurTriaged = true,
+      chauffeurOutcome = outcome,
+    })
+  end,
+}
+"#;
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+struct PluginFolder(PathBuf);
+
+impl PluginFolder {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "chauffeur-framed-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
+        ));
+        std::fs::create_dir_all(&root).expect("create plugin folder");
+        std::fs::write(root.join("plugin.luau"), PLUGIN).expect("write plugin");
+        std::fs::write(
+            root.join("manifest.json"),
+            r#"{"name":"chauffeur-triage-framed","needs":[],"tools":[]}"#,
+        )
+        .expect("write manifest");
+
+        Self(root)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.0.join("barn.sock")
+    }
+}
+
+impl Drop for PluginFolder {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+struct Stall(Child);
+
+impl Drop for Stall {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn accept_with_deadline(listener: &UnixListener) -> UnixStream {
+    let started = Instant::now();
+
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => return stream,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if started.elapsed() > Duration::from_secs(10) {
+                    panic!("the stall did not connect");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("accept failed: {error}"),
+        }
+    }
+}
+
+fn read_line(reader: &mut BufReader<UnixStream>) -> String {
+    let mut line = String::new();
+    reader.read_line(&mut line).expect("read a framed line");
+    line
+}
+
+fn write_line(writer: &mut UnixStream, value: &Value) {
+    let mut line = serde_json::to_vec(value).expect("encode a framed line");
+    line.push(b'\n');
+    writer.write_all(&line).expect("write a framed line");
+}
+
+#[test]
+fn handshake_and_framed_hook_through_the_binary() {
+    let folder = PluginFolder::new();
+    let socket = folder.socket();
+    let listener = UnixListener::bind(&socket).expect("bind a fake barn socket");
+    listener
+        .set_nonblocking(true)
+        .expect("make accept bounded");
+
+    let child = Command::new(env!("CARGO_BIN_EXE_chauffeur-stall"))
+        .arg(folder.path())
+        .env("BARN_SOCKET", &socket)
+        .env("BARN_TOKEN", "test-token")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn the stall binary");
+    let _stall = Stall(child);
+
+    let stream = accept_with_deadline(&listener);
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("bound each read");
+    let mut reader = BufReader::new(stream);
+
+    let start: Value =
+        serde_json::from_str(&read_line(&mut reader)).expect("parse stall.start");
+    assert_eq!(start["jsonrpc"], json!("2.0"));
+    assert_eq!(start["method"], json!("stall.start"));
+    assert_eq!(start["id"], json!(1));
+    assert_eq!(start["params"]["protocol"], json!(1));
+    assert_eq!(start["params"]["token"], json!("test-token"));
+
+    let state = folder.path().to_str().expect("a UTF-8 plugin path");
+    write_line(
+        reader.get_mut(),
+        &json!({ "jsonrpc": "2.0", "id": 1, "result": { "state": state } }),
+    );
+
+    write_line(
+        reader.get_mut(),
+        &json!({
+            "type": "hook",
+            "id": 1,
+            "version": 1,
+            "hook": "eventBefore",
+            "call": {
+                "tool": "sourcefed",
+                "input": {
+                    "kind": "issue.comment",
+                    "author": "alice",
+                    "body": "ready",
+                },
+            },
+        }),
+    );
+
+    let reply: Value =
+        serde_json::from_str(&read_line(&mut reader)).expect("parse the hook reply");
+    assert_eq!(
+        reply,
+        json!({
+            "type": "hook",
+            "id": 1,
+            "outcome": {
+                "annotate": {
+                    "fields": {
+                        "chauffeurTriaged": true,
+                        "chauffeurOutcome": "allow",
+                    },
+                },
+            },
+        }),
+    );
+}
