@@ -111,9 +111,7 @@ fn handshake_and_framed_hook_through_the_binary() {
     let folder = PluginFolder::new();
     let socket = folder.socket();
     let listener = UnixListener::bind(&socket).expect("bind a fake barn socket");
-    listener
-        .set_nonblocking(true)
-        .expect("make accept bounded");
+    listener.set_nonblocking(true).expect("make accept bounded");
 
     let child = Command::new(env!("CARGO_BIN_EXE_chauffeur-stall"))
         .arg(folder.path())
@@ -154,6 +152,7 @@ fn handshake_and_framed_hook_through_the_binary() {
             "hook": "eventBefore",
             "call": {
                 "tool": "sourcefed",
+                "name": "eventBefore",
                 "input": {
                     "kind": "issue.comment",
                     "author": "alice",

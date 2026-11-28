@@ -83,7 +83,9 @@ impl std::error::Error for MainError {
         match self {
             Self::Client(error) => Some(error),
             Self::Socket(error) => Some(error),
-            Self::Limits(error) | Self::Manifest(error) | Self::Sandbox(error) => Some(error),
+            Self::Limits(error) | Self::Manifest(error) | Self::Sandbox(error) => {
+                Some(error)
+            }
             Self::Serve(error) => Some(error),
             Self::MissingFolder | Self::RelativeFolder(_) => None,
         }
@@ -144,7 +146,8 @@ async fn run() -> Result<(), MainError> {
         .map_err(MainError::Sandbox)?;
     let manifest = probe.manifest().map_err(MainError::Manifest)?;
     let needs = manifest_needs(&manifest)?;
-    let mut capabilities = capabilities_for(needs, bridge).map_err(manifest_error)?;
+    let mut capabilities =
+        capabilities_for(needs, bridge).map_err(manifest_error)?;
     register_judge(&mut capabilities);
     let sandbox = Sandbox::new(&folder, limits, capabilities, real_clock())
         .map_err(MainError::Sandbox)?;
@@ -173,7 +176,9 @@ mod tests {
     use barn_stall::client::ClientError;
     use serde_json::json;
 
-    use super::{CALL_DEADLINE_MS, MEMORY_BYTES, MainError, folder_from_args, manifest_needs};
+    use super::{
+        CALL_DEADLINE_MS, MEMORY_BYTES, MainError, folder_from_args, manifest_needs,
+    };
 
     #[test]
     fn memory_budget_is_sixteen_mib() {
