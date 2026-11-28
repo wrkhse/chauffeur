@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use barn_luau::{Capabilities, Limits, Sandbox};
 use barn_luau_stall::bridge::real_clock;
+use barn_luau_stall::capabilities_for;
 use barn_luau_stall::control::ControlBridge;
 use barn_luau_stall::serve::serve;
 use chauffeur_stall::register_judge;
@@ -143,8 +144,6 @@ fn stall_side(
         let (reader, _) =
             barn_stall::connect(&socket, "test-token", BTreeMap::new())
                 .map_err(|error| error.to_string())?;
-        let _ = ready.send(());
-
         let stream = reader.into_inner();
         stream
             .set_nonblocking(true)
@@ -154,13 +153,21 @@ fn stall_side(
 
         let limits =
             Limits::new(16 * 1024 * 1024, 500).map_err(|error| error.to_string())?;
-        let mut capabilities = Capabilities::default();
+        let probe =
+            Sandbox::new(&folder, limits, Capabilities::default(), real_clock())
+                .map_err(|error| error.to_string())?;
+        let manifest = probe.manifest().map_err(|error| error.to_string())?;
+        let needs = manifest
+            .get("needs")
+            .ok_or_else(|| "manifest has no needs array".to_owned())?;
+        let (bridge, control_rx) = ControlBridge::new();
+        let mut capabilities =
+            capabilities_for(needs, bridge).map_err(|error| error.to_string())?;
         register_judge(&mut capabilities);
         let sandbox = Sandbox::new(&folder, limits, capabilities, real_clock())
             .map_err(|error| error.to_string())?;
-        let (bridge, control_rx) = ControlBridge::new();
-        drop(bridge);
 
+        let _ = ready.send(());
         let _ = serve(stream, sandbox, control_rx).await;
 
         Ok(())
