@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/cli", "crates/judgment"]
+members = ["crates/cli", "crates/judgment", "crates/stall"]
 
 [workspace.package]
 version = "0.1.0-rc.1"
@@ -11,6 +11,8 @@ publish = false
 repository = "https://github.com/wrkhse/chauffeur"
 
 [workspace.dependencies]
+barn-luau = { git = "https://github.com/wrkhse/barn", rev = "95065f654e109de8153cf97643047be438f485b0" }
+barn-luau-stall = { git = "https://github.com/wrkhse/barn", rev = "95065f654e109de8153cf97643047be438f485b0" }
 chauffeur-judgment = { path = "crates/judgment" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
