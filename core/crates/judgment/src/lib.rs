@@ -37,7 +37,7 @@ pub use engine::{Engine, Judgment, JudgmentError};
 pub use request::{MAX_EVIDENCE_BLOCKS, MAX_EVIDENCE_BYTES, MAX_TEXT_BYTES};
 pub use request::{MAX_REQUEST_BYTES, Request, RequestError};
 pub use rule::{MAX_RULES, Rule, RuleSet, RuleSetError};
-pub use rules::ShellGuard;
+pub use rules::{ShellGuard, Triage};
 pub use trace::{MAX_EVENTS, Trace, TraceError, TraceEvent};
 pub use verdict::{MAX_REASON_BYTES, MAX_RULE_NAME_BYTES};
 pub use verdict::{Outcome, Verdict, VerdictError};

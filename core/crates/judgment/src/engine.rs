@@ -233,6 +233,7 @@ mod tests {
             &[
                 started("shell-guard"),
                 opinion("shell-guard", Outcome::Allow, SAFE_STATUS),
+                started("triage"),
                 decided("shell-guard", Outcome::Allow),
                 finished(),
             ]
@@ -268,7 +269,7 @@ mod tests {
         assert_eq!(judgment.verdict(), None);
         assert_eq!(
             judgment.trace().events(),
-            &[started("shell-guard"), finished()]
+            &[started("shell-guard"), started("triage"), finished()]
         );
     }
 
@@ -410,6 +411,7 @@ mod tests {
         let json = serde_json::to_value(&judgment).unwrap();
         let events = json!([
             { "kind": "rule_started", "rule": "shell-guard" },
+            { "kind": "rule_started", "rule": "triage" },
             { "kind": "finished" },
         ]);
 

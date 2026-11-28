@@ -17,6 +17,10 @@ const BIN: &str = env!("CARGO_BIN_EXE_chauffeur-core");
 const ALLOW_REASON: &str = "literal git status with only plain flags";
 const ASK_REASON: &str = "path is in the home .ssh directory";
 const DENY_REASON: &str = "rm uses recursive and force flags against a root target";
+const EMPTY_BODY_REASON: &str = "empty body";
+const KNOWN_BOT_REASON: &str = "known bot author";
+const UNKNOWN_BOT_REASON: &str = "missing or unlisted [bot] author";
+const PERSON_REASON: &str = "person author with a body";
 
 struct Scratch(PathBuf);
 
@@ -119,7 +123,30 @@ fn expected_judgment(id: &str, outcome: &str, reason: &str) -> Value {
                     "outcome": outcome,
                     "reason": reason,
                 },
+                {"kind": "rule_started", "rule": "triage"},
                 {"kind": "decided", "rule": "shell-guard", "outcome": outcome},
+                {"kind": "finished"},
+            ],
+            "dropped": 0,
+        },
+    })
+}
+
+fn expected_triage_judgment(id: &str, outcome: &str, reason: &str) -> Value {
+    json!({
+        "request_id": id,
+        "verdict": {"outcome": outcome, "rule": "triage", "reason": reason},
+        "trace": {
+            "events": [
+                {"kind": "rule_started", "rule": "shell-guard"},
+                {"kind": "rule_started", "rule": "triage"},
+                {
+                    "kind": "rule_opinion",
+                    "rule": "triage",
+                    "outcome": outcome,
+                    "reason": reason,
+                },
+                {"kind": "decided", "rule": "triage", "outcome": outcome},
                 {"kind": "finished"},
             ],
             "dropped": 0,
@@ -173,7 +200,10 @@ fn denies_a_recursive_root_removal() {
 fn lists_the_builtin_rules() {
     let state = Scratch::new();
 
-    assert_eq!(stdout(&state.run(&["rules"], None)), "shell-guard\n");
+    assert_eq!(
+        stdout(&state.run(&["rules"], None)),
+        "shell-guard\ntriage\n"
+    );
 }
 
 #[test]
@@ -269,5 +299,53 @@ fn prints_the_workspace_version() {
     assert_eq!(
         stdout(&state.run(&["version"], None)),
         concat!(env!("CARGO_PKG_VERSION"), "\n"),
+    );
+}
+
+#[test]
+#[ignore = "starts a process; runs only in CI"]
+fn denies_an_empty_body() {
+    let state = Scratch::new();
+    let subject = json!({ "body": "", "author": "alice" });
+
+    assert_eq!(
+        state.judge("empty-1", &subject),
+        expected_triage_judgment("empty-1", "deny", EMPTY_BODY_REASON),
+    );
+}
+
+#[test]
+#[ignore = "starts a process; runs only in CI"]
+fn denies_a_known_bot_author() {
+    let state = Scratch::new();
+    let subject = json!({ "body": "release is ready", "author": "dependabot[bot]" });
+
+    assert_eq!(
+        state.judge("bot-1", &subject),
+        expected_triage_judgment("bot-1", "deny", KNOWN_BOT_REASON),
+    );
+}
+
+#[test]
+#[ignore = "starts a process; runs only in CI"]
+fn asks_when_the_author_is_missing() {
+    let state = Scratch::new();
+    let subject = json!({ "body": "release is ready" });
+
+    assert_eq!(
+        state.judge("author-1", &subject),
+        expected_triage_judgment("author-1", "ask", UNKNOWN_BOT_REASON),
+    );
+}
+
+#[test]
+#[ignore = "starts a process; runs only in CI"]
+fn allows_a_person_named_abbott() {
+    let state = Scratch::new();
+    let subject = json!({ "body": "release is ready", "author": "abbott" });
+
+    assert_eq!(
+        state.judge("person-1", &subject),
+        expected_triage_judgment("person-1", "allow", PERSON_REASON),
     );
 }
