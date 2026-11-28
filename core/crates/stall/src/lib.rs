@@ -197,7 +197,7 @@ mod tests {
     use chauffeur_judgment::{MAX_TEXT_BYTES, Request};
     use serde_json::{Value, json};
 
-    use super::{event_request_json, register_judge};
+    use super::{MainError, event_request_json, manifest_needs, register_judge};
 
     const PLUGIN: &str = r#"
     return {

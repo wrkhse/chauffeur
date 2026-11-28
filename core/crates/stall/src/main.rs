@@ -11,7 +11,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use barn_stall::client::from_env;
-use chauffeur_stall::{CALL_DEADLINE_MS, MEMORY_BYTES, MainError, serve_plugin};
+use chauffeur_stall::{MainError, serve_plugin};
 
 /// Resolve the plugin folder from process arguments, program name first.
 fn folder_from_args(
@@ -75,6 +75,7 @@ mod tests {
     use barn_luau::EngineError;
     use barn_luau_stall::serve::ServeError;
     use barn_stall::client::ClientError;
+    use chauffeur_stall::{CALL_DEADLINE_MS, MEMORY_BYTES};
 
     use super::{CALL_DEADLINE_MS, MEMORY_BYTES, MainError, folder_from_args};
 
