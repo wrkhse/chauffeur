@@ -101,21 +101,25 @@ fn accept_with_deadline(listener: &UnixListener) -> UnixStream {
     }
 }
 
+/// The stall-side error, when the worker already reported one.
+fn stall_cause(done: &mpsc::Receiver<Result<(), String>>) -> String {
+    match done.try_recv() {
+        Ok(Err(message)) => format!("stall side: {message}"),
+        _ => String::new(),
+    }
+}
+
 fn read_line(
     reader: &mut BufReader<UnixStream>,
     done: &mpsc::Receiver<Result<(), String>>,
 ) -> String {
     let mut line = String::new();
 
-    if let Err(error) = reader.read_line(&mut line) {
-        let cause = match done.try_recv() {
-            Ok(Err(message)) => format!("stall side: {message}"),
-            _ => String::new(),
-        };
-        panic!("read a framed line: {error}; {cause}");
+    match reader.read_line(&mut line) {
+        Ok(0) => panic!("the stall closed the connection; {}", stall_cause(done)),
+        Err(error) => panic!("read a framed line: {error}; {}", stall_cause(done)),
+        Ok(_) => line,
     }
-
-    line
 }
 
 fn write_line(writer: &mut UnixStream, value: &Value) {
@@ -202,11 +206,10 @@ fn answer_handshake(
     );
 
     if ready.recv_timeout(Duration::from_secs(10)).is_err() {
-        let cause = match done.try_recv() {
-            Ok(Err(message)) => format!("stall side: {message}"),
-            _ => String::new(),
-        };
-        panic!("the stall side did not finish the handshake; {cause}");
+        panic!(
+            "the stall side did not finish the handshake; {}",
+            stall_cause(done)
+        );
     }
 }
 

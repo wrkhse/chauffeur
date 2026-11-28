@@ -293,7 +293,14 @@ mod tests {
 
     #[test]
     fn main_reports_a_startup_failure() {
-        // The test harness gives no usable plugin folder and CI sets no barn
+        // `main` reads the real process arguments and environment. Off CI
+        // those can name a live socket and spend a single-use token, so
+        // only run the entry point where the barn socket is known absent.
+        if std::env::var_os("CI").is_none() {
+            return;
+        }
+
+        // CI's harness supplies no usable plugin folder and sets no barn
         // socket, so every entry path fails. Stubbing `main` or `run` with
         // `Ok(())` would swallow that failure.
         assert!(super::main().is_err(), "main must report the failure");
