@@ -30,3 +30,6 @@ allow-git = [
   "https://github.com/wrkhse/barn",
   "https://github.com/wrkhse/tack",
 ]
+# Each allowed git source must name an exact commit, so a cargo update
+# cannot move it to another rev.
+required-git-spec = "rev"
