@@ -19,18 +19,15 @@ pub fn register_judge(capabilities: &mut Capabilities) {
 
 /// Convert one hook event into the bounded request the contract accepts.
 ///
-/// sourcefed's eventBefore call sends `session_id: None` and its Event has
-/// no session, so a missing session uses the literal `sourcefed`.
+/// sourcefed's eventBefore call has no session, so every judgment uses the
+/// literal `sourcefed` session. A caller-supplied `session_id` is ignored:
+/// accepting it would let a crafted event select another session.
 ///
 /// # Errors
 ///
 /// Returns a named reason when the event's evidence exceeds the request
 /// limit or the request cannot be serialized.
 pub fn event_request_json(event: &Value) -> Result<String, String> {
-    let session = event
-        .get("session_id")
-        .and_then(Value::as_str)
-        .unwrap_or("sourcefed");
     let subject = json!({
         "author": event.get("author").cloned().unwrap_or(Value::Null),
         "body": event.get("body").cloned().unwrap_or(Value::Null),
@@ -43,7 +40,7 @@ pub fn event_request_json(event: &Value) -> Result<String, String> {
     }
 
     let request = json!({
-        "session": session,
+        "session": "sourcefed",
         "hook": "sourcefed.event",
         "subject": subject,
         "evidence": { "event": evidence },
@@ -164,7 +161,8 @@ mod tests {
 
     #[test]
     fn converts_an_event_to_a_bounded_request() {
-        let event = event(Some("dependabot[bot]"), Some("bump"));
+        let mut event = event(Some("dependabot[bot]"), Some("bump"));
+        event["session_id"] = json!("other");
 
         let json = event_request_json(&event).expect("request JSON");
         let request = Request::parse(&json).expect("parse request");
@@ -188,6 +186,21 @@ mod tests {
         assert_eq!(
             event_request_json(&over),
             Err(format!("event evidence exceeds {MAX_TEXT_BYTES} bytes")),
+        );
+    }
+
+    #[test]
+    fn judges_an_event_at_the_exact_evidence_limit() {
+        let base = json!({ "body": "" }).to_string().len();
+        let payload = json!({ "body": "x".repeat(MAX_TEXT_BYTES - base) });
+
+        assert_eq!(payload.to_string().len(), MAX_TEXT_BYTES);
+        assert_eq!(
+            annotated(payload),
+            json!({
+                "chauffeurTriaged": true,
+                "chauffeurOutcome": "ask",
+            }),
         );
     }
 
