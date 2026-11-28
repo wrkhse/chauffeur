@@ -77,7 +77,7 @@ mod tests {
     use barn_stall::client::ClientError;
     use chauffeur_stall::{CALL_DEADLINE_MS, MEMORY_BYTES};
 
-    use super::{CALL_DEADLINE_MS, MEMORY_BYTES, MainError, folder_from_args};
+    use super::{MainError, folder_from_args};
 
     #[test]
     fn memory_budget_is_sixteen_mib() {
