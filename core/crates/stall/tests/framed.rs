@@ -126,6 +126,31 @@ fn write_line(writer: &mut UnixStream, value: &Value) {
     writer.write_all(&line).expect("write a framed line");
 }
 
+/// Spawn the stall from the target directory of the running test binary.
+/// A runtime path avoids a compile-time binary path going stale when a
+/// harness rebuilds the test tree.
+fn spawn_stall(folder: &PluginFolder) -> (Stall, PathBuf) {
+    let stderr = folder.path().join("child.stderr");
+    let binary = std::env::current_exe()
+        .expect("the current test executable")
+        .parent()
+        .and_then(Path::parent)
+        .expect("the target directory")
+        .join("chauffeur-stall");
+    let child = Command::new(binary)
+        .arg(folder.path())
+        .env("BARN_SOCKET", folder.socket())
+        .env("BARN_TOKEN", "test-token")
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(
+            std::fs::File::create(&stderr).expect("create the child stderr file"),
+        ))
+        .spawn()
+        .expect("spawn the stall binary");
+
+    (Stall(child), stderr)
+}
+
 #[test]
 fn handshake_and_framed_hook_through_the_binary() {
     let folder = PluginFolder::new();
@@ -133,19 +158,7 @@ fn handshake_and_framed_hook_through_the_binary() {
     let listener = UnixListener::bind(&socket).expect("bind a fake barn socket");
     listener.set_nonblocking(true).expect("make accept bounded");
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_chauffeur-stall"))
-        .arg(folder.path())
-        .env("BARN_SOCKET", &socket)
-        .env("BARN_TOKEN", "test-token")
-        .stdout(Stdio::null())
-        .stderr(Stdio::from(
-            std::fs::File::create(folder.path().join("child.stderr"))
-                .expect("create the child stderr file"),
-        ))
-        .spawn()
-        .expect("spawn the stall binary");
-    let stderr = folder.path().join("child.stderr");
-    let _stall = Stall(child);
+    let (_stall, stderr) = spawn_stall(&folder);
 
     let stream = accept_with_deadline(&listener);
     stream
