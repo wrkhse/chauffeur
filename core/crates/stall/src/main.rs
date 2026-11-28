@@ -292,6 +292,14 @@ mod tests {
     }
 
     #[test]
+    fn main_reports_a_startup_failure() {
+        // The test harness gives no usable plugin folder and CI sets no barn
+        // socket, so every entry path fails. Stubbing `main` or `run` with
+        // `Ok(())` would swallow that failure.
+        assert!(super::main().is_err(), "main must report the failure");
+    }
+
+    #[test]
     fn manifest_needs_names_a_missing_array() {
         match manifest_needs(&json!({})) {
             Err(MainError::Manifest(EngineError::InvalidResult(reason))) => {
