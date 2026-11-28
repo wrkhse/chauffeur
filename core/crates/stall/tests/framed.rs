@@ -142,9 +142,8 @@ fn handshake_and_framed_hook_through_the_binary() {
         .expect("bound each read");
     let mut reader = BufReader::new(stream);
 
-    let start: Value =
-        serde_json::from_str(&read_line(&mut reader, &mut stderr))
-            .expect("parse stall.start");
+    let start: Value = serde_json::from_str(&read_line(&mut reader, &mut stderr))
+        .expect("parse stall.start");
     assert_eq!(start.get("jsonrpc"), Some(&json!("2.0")));
     assert_eq!(start.get("method"), Some(&json!("stall.start")));
     assert_eq!(start.get("id"), Some(&json!(1)));
@@ -177,9 +176,8 @@ fn handshake_and_framed_hook_through_the_binary() {
         }),
     );
 
-    let reply: Value =
-        serde_json::from_str(&read_line(&mut reader, &mut stderr))
-            .expect("parse the hook reply");
+    let reply: Value = serde_json::from_str(&read_line(&mut reader, &mut stderr))
+        .expect("parse the hook reply");
     assert_eq!(
         reply,
         json!({
