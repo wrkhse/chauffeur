@@ -93,7 +93,7 @@ mod tests {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = env::temp_dir()
-                .join(format!("chauffeur-stall-{}-{id}", process::id(),));
+                .join(format!("chauffeur-stall-{}-{id}", process::id()));
             fs::create_dir_all(&path).expect("create plugin folder");
             fs::write(path.join("plugin.luau"), PLUGIN).expect("write plugin");
 
