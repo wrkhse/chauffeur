@@ -230,7 +230,7 @@ fn shipped_serve_plugin_answers_a_framed_hook() {
     drop(reader);
     match done_rx.recv_timeout(Duration::from_secs(10)) {
         Ok(Err(message)) => {
-            assert_eq!(message, MainError::Serve(ServeError::Closed).to_string())
+            assert_eq!(message, MainError::Serve(ServeError::Closed).to_string());
         }
         Ok(Ok(())) => panic!("the stall side finished without a closed peer"),
         Err(error) => panic!("the stall side did not finish: {error}"),
