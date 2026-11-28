@@ -1,12 +1,17 @@
-//! A real handshake and framed hook request over a fake barn socket.
+//! The shipped stall wiring driven through barn's real handshake and serve.
 //!
-//! The stall side uses barn's own handshake and serve loop with Chauffeur's
-//! judge capability; no helper process or compile-time binary path is needed.
+//! The fake host writes the hook frame with the handshake reply, so bytes
+//! buffered by barn's `BufReader` must still reach `serve`.
 #![allow(
     clippy::expect_used,
     clippy::panic,
     reason = "the test harness must name the exact setup step it failed"
 )]
+
+// Compile the binary's wiring into this harness too, so the proof exercises
+// the shipped `serve_plugin` rather than a copy of it.
+#[path = "../src/main.rs"]
+mod binary;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -16,12 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use barn_luau::{Capabilities, Limits, Sandbox};
-use barn_luau_stall::bridge::real_clock;
-use barn_luau_stall::capabilities_for;
-use barn_luau_stall::control::ControlBridge;
-use barn_luau_stall::serve::serve;
-use chauffeur_stall::register_judge;
+use barn_luau_stall::serve::ServeError;
 use serde_json::{Value, json};
 
 const PLUGIN: &str = r#"
@@ -102,76 +102,20 @@ fn accept_with_deadline(listener: &UnixListener) -> UnixStream {
     }
 }
 
-/// The stall-side error, when the worker already reported one.
-fn stall_cause(done: &mpsc::Receiver<Result<(), String>>) -> String {
-    match done.try_recv() {
-        Ok(Err(message)) => format!("stall side: {message}"),
-        _ => String::new(),
-    }
-}
-
-fn read_line(
-    reader: &mut BufReader<UnixStream>,
-    done: &mpsc::Receiver<Result<(), String>>,
-) -> String {
+fn read_line(reader: &mut BufReader<UnixStream>) -> String {
     let mut line = String::new();
 
-    match reader.read_line(&mut line) {
-        Ok(0) => panic!("the stall closed the connection; {}", stall_cause(done)),
-        Err(error) => panic!("read a framed line: {error}; {}", stall_cause(done)),
-        Ok(_) => line,
+    if let Err(error) = reader.read_line(&mut line) {
+        panic!("read a framed line: {error}");
     }
+
+    line
 }
 
 fn write_line(writer: &mut UnixStream, value: &Value) {
     let mut line = serde_json::to_vec(value).expect("encode a framed line");
     line.push(b'\n');
     writer.write_all(&line).expect("write a framed line");
-}
-
-/// Run the stall side: barn's handshake, then its serve loop with judge.
-fn stall_side(
-    socket: PathBuf,
-    folder: PathBuf,
-    ready: mpsc::Sender<()>,
-) -> Result<(), String> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| error.to_string())?;
-
-    runtime.block_on(async move {
-        let (reader, _) =
-            barn_stall::connect(&socket, "test-token", BTreeMap::new())
-                .map_err(|error| error.to_string())?;
-        let stream = reader.into_inner();
-        stream
-            .set_nonblocking(true)
-            .map_err(|error| error.to_string())?;
-        let stream = tokio::net::UnixStream::from_std(stream)
-            .map_err(|error| error.to_string())?;
-
-        let limits =
-            Limits::new(16 * 1024 * 1024, 500).map_err(|error| error.to_string())?;
-        let probe =
-            Sandbox::new(&folder, limits, Capabilities::default(), real_clock())
-                .map_err(|error| error.to_string())?;
-        let manifest = probe.manifest().map_err(|error| error.to_string())?;
-        let needs = manifest
-            .get("needs")
-            .ok_or_else(|| "manifest has no needs array".to_owned())?;
-        let (bridge, control_rx) = ControlBridge::new();
-        let mut capabilities =
-            capabilities_for(needs, bridge).map_err(|error| error.to_string())?;
-        register_judge(&mut capabilities);
-        let sandbox = Sandbox::new(&folder, limits, capabilities, real_clock())
-            .map_err(|error| error.to_string())?;
-
-        let _ = ready.send(());
-        let _ = serve(stream, sandbox, control_rx).await;
-
-        Ok(())
-    })
 }
 
 /// One real `issue.comment` hook frame, in barn's wire shape.
@@ -196,41 +140,34 @@ fn write_hook_request(writer: &mut UnixStream) {
     );
 }
 
-/// Answer `stall.start`, then wait until the stall consumed that reply.
-///
-/// The handshake reads through a `BufReader`; writing the hook frame before
-/// it is consumed can buffer the frame into that reader, and `into_inner()`
-/// would drop it before `serve` sees it.
-fn answer_handshake(
-    writer: &mut UnixStream,
-    state: &str,
-    ready: &mpsc::Receiver<()>,
-    done: &mpsc::Receiver<Result<(), String>>,
-) {
-    write_line(
-        writer,
-        &json!({ "jsonrpc": "2.0", "id": 1, "result": { "state": state } }),
-    );
+/// Run the shipped startup wiring over barn's real handshake.
+fn stall_side(socket: PathBuf, folder: PathBuf) -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
 
-    assert!(
-        ready.recv_timeout(Duration::from_secs(10)).is_ok(),
-        "the stall side did not finish the handshake; {}",
-        stall_cause(done),
-    );
+    runtime.block_on(async move {
+        let (reader, _) =
+            barn_stall::connect(&socket, "test-token", BTreeMap::new())
+                .map_err(|error| error.to_string())?;
+        binary::serve_plugin(&folder, reader)
+            .await
+            .map_err(|error| error.to_string())
+    })
 }
 
 #[test]
-fn handshake_and_framed_hook_through_the_stall() {
+fn shipped_stall_wiring_answers_a_pipelined_hook() {
     let folder = PluginFolder::new();
     let socket = folder.socket();
     let listener = UnixListener::bind(&socket).expect("bind a fake barn socket");
     listener.set_nonblocking(true).expect("make accept bounded");
 
-    let (done_tx, done_rx) = mpsc::channel::<Result<(), String>>();
-    let (ready_tx, ready_rx) = mpsc::channel::<()>();
+    let (done_tx, done_rx) = mpsc::channel();
     let client_folder = folder.path().to_path_buf();
     let client = std::thread::spawn(move || {
-        let result = stall_side(socket, client_folder, ready_tx);
+        let result = stall_side(socket, client_folder);
         let _ = done_tx.send(result);
     });
 
@@ -243,8 +180,8 @@ fn handshake_and_framed_hook_through_the_stall() {
         .expect("bound each write");
     let mut reader = BufReader::new(stream);
 
-    let start: Value = serde_json::from_str(&read_line(&mut reader, &done_rx))
-        .expect("parse stall.start");
+    let start: Value =
+        serde_json::from_str(&read_line(&mut reader)).expect("parse stall.start");
     assert_eq!(start.get("jsonrpc"), Some(&json!("2.0")));
     assert_eq!(start.get("method"), Some(&json!("stall.start")));
     assert_eq!(start.get("id"), Some(&json!(1)));
@@ -253,12 +190,16 @@ fn handshake_and_framed_hook_through_the_stall() {
     assert_eq!(params.get("token"), Some(&json!("test-token")));
 
     let state = folder.path().to_str().expect("a UTF-8 plugin path");
-    answer_handshake(reader.get_mut(), state, &ready_rx, &done_rx);
-
+    write_line(
+        reader.get_mut(),
+        &json!({ "jsonrpc": "2.0", "id": 1, "result": { "state": state } }),
+    );
+    // Pipelined on purpose: the handshake reader may buffer this frame, and
+    // the shipped wiring must still hand it to `serve`.
     write_hook_request(reader.get_mut());
 
-    let reply: Value = serde_json::from_str(&read_line(&mut reader, &done_rx))
-        .expect("parse the hook reply");
+    let reply: Value =
+        serde_json::from_str(&read_line(&mut reader)).expect("parse the hook reply");
     assert_eq!(
         reply,
         json!({
@@ -277,8 +218,8 @@ fn handshake_and_framed_hook_through_the_stall() {
 
     drop(reader);
     match done_rx.recv_timeout(Duration::from_secs(10)) {
-        Ok(Ok(())) => {}
-        Ok(Err(message)) => panic!("stall side failed: {message}"),
+        Ok(Err(message)) => assert_eq!(message, ServeError::Closed.to_string()),
+        Ok(Ok(())) => panic!("the stall side finished without a closed peer"),
         Err(error) => panic!("the stall side did not finish: {error}"),
     }
     let _ = client.join();

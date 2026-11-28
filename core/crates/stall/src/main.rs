@@ -9,8 +9,9 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt::{self, Formatter};
-use std::io;
-use std::path::PathBuf;
+use std::io::{self, BufReader};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 
 use barn_luau::{Capabilities, EngineError, Limits, Sandbox};
 use barn_luau_stall::bridge::real_clock;
@@ -20,6 +21,8 @@ use barn_luau_stall::serve::{ServeError, serve, trace};
 use barn_stall::client::{ClientError, from_env};
 use chauffeur_stall::register_judge;
 use serde_json::Value;
+use tokio::io::AsyncWriteExt;
+use tokio::net::UnixStream as AsyncUnixStream;
 
 const MEMORY_BYTES: usize = 16 * 1024 * 1024;
 const CALL_DEADLINE_MS: u64 = barn_stall::DRAIN_DEADLINE_MS;
@@ -142,32 +145,59 @@ fn startup_args() -> std::env::ArgsOs {
     std::env::args_os()
 }
 
-/// Authenticate to barn, load the plugin and serve its framed requests.
-async fn run() -> Result<(), MainError> {
-    let folder = folder_from_args(startup_args())?;
+/// Feed a handshake reader into a fresh socket so bytes it buffered past
+/// the `stall.start` reply still reach `serve`.
+fn bridge(
+    upstream: AsyncUnixStream,
+    buffered: Vec<u8>,
+) -> Result<AsyncUnixStream, io::Error> {
+    let (near, far) = AsyncUnixStream::pair()?;
+    let (mut far_read, mut far_write) = far.split();
+    let (mut up_read, mut up_write) = upstream.split();
 
-    // `from_env` reads BARN_SOCKET and BARN_TOKEN; no jobs are declared.
-    let declared_jobs = BTreeMap::new();
-    let (stream, _) = from_env(declared_jobs).map_err(MainError::Client)?;
-    let socket = stream.into_inner();
+    let _ = tokio::spawn(async move {
+        let _ = far_write.write_all(&buffered).await;
+        let _ = tokio::io::copy(&mut up_read, &mut far_write).await;
+    });
+    let _ = tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut far_read, &mut up_write).await;
+    });
+
+    Ok(near)
+}
+
+/// Load the plugin from `folder` and serve frames on an authenticated stream.
+///
+/// This is the shipped wiring the framed test drives, so a dropped `judge`
+/// registration or a lost handshake byte fails that proof.
+///
+/// # Errors
+///
+/// Returns a named startup or serving failure.
+pub(crate) async fn serve_plugin(
+    folder: &Path,
+    reader: BufReader<UnixStream>,
+) -> Result<(), MainError> {
+    let buffered = reader.buffer().to_vec();
+    let socket = reader.into_inner();
     socket.set_nonblocking(true).map_err(MainError::Socket)?;
-    let stream =
-        tokio::net::UnixStream::from_std(socket).map_err(MainError::Socket)?;
+    let upstream = AsyncUnixStream::from_std(socket).map_err(MainError::Socket)?;
+    let stream = bridge(upstream, buffered).map_err(MainError::Socket)?;
 
     let limits =
         Limits::new(MEMORY_BYTES, CALL_DEADLINE_MS).map_err(MainError::Limits)?;
-    let (bridge, control_rx) = ControlBridge::new();
+    let (control, control_rx) = ControlBridge::new();
 
     // A first sandbox reads the manifest; the serving sandbox gets the
     // capabilities the plugin declared, plus Chauffeur's judge callback.
-    let probe = Sandbox::new(&folder, limits, Capabilities::default(), real_clock())
+    let probe = Sandbox::new(folder, limits, Capabilities::default(), real_clock())
         .map_err(MainError::Sandbox)?;
     let manifest = probe.manifest().map_err(MainError::Manifest)?;
     let needs = manifest_needs(&manifest)?;
     let mut capabilities =
-        capabilities_for(needs, bridge).map_err(manifest_error)?;
+        capabilities_for(needs, control).map_err(manifest_error)?;
     register_judge(&mut capabilities);
-    let sandbox = Sandbox::new(&folder, limits, capabilities, real_clock())
+    let sandbox = Sandbox::new(folder, limits, capabilities, real_clock())
         .map_err(MainError::Sandbox)?;
 
     trace(|| "chauffeur stall ready".to_owned());
@@ -175,6 +205,16 @@ async fn run() -> Result<(), MainError> {
     serve(stream, sandbox, control_rx)
         .await
         .map_err(MainError::Serve)
+}
+
+/// Authenticate to barn, then serve the plugin on that connection.
+async fn run() -> Result<(), MainError> {
+    let folder = folder_from_args(startup_args())?;
+
+    // `from_env` reads BARN_SOCKET and BARN_TOKEN; no jobs are declared.
+    let (reader, _) = from_env(BTreeMap::new()).map_err(MainError::Client)?;
+
+    serve_plugin(&folder, reader).await
 }
 
 #[tokio::main(flavor = "current_thread")]
