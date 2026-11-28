@@ -41,7 +41,7 @@ impl Rule for Triage {
             (Outcome::Deny, DENY_EMPTY)
         } else if author.is_some_and(is_known_bot) {
             (Outcome::Deny, DENY_KNOWN_BOT)
-        } else if author.is_none_or(|name| looks_like_bot(name)) {
+        } else if author.is_none_or(looks_like_bot) {
             (Outcome::Ask, ASK)
         } else {
             (Outcome::Allow, ALLOW)
@@ -57,7 +57,7 @@ impl Rule for Triage {
 }
 
 /// Whether the author is one of the bots this rule knows by name.
-fn is_known_bot(author: &str) -> bool {
+const fn is_known_bot(author: &str) -> bool {
     author.eq_ignore_ascii_case("github-actions[bot]")
         || author.eq_ignore_ascii_case("dependabot[bot]")
 }
@@ -135,10 +135,10 @@ mod tests {
     }
 
     fn subject(body: &str, author: Option<&str>) -> Value {
-        match author {
-            Some(author) => json!({ "body": body, "author": author }),
-            None => json!({ "body": body }),
-        }
+        author.map_or_else(
+            || json!({ "body": body }),
+            |author| json!({ "body": body, "author": author }),
+        )
     }
 
     fn assert_opinion(subject: &Value, outcome: Outcome, reason: &str) {
