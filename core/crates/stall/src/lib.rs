@@ -73,8 +73,10 @@ mod tests {
       tools = {},
       eventBefore = function(event, ctx)
         local judgment = ctx.judge(event)
-        local outcome = judgment.verdict and judgment.verdict.outcome
-        if not outcome then outcome = "ask" end
+        local outcome = "ask"
+        if type(judgment.verdict) == "table" and judgment.verdict.outcome then
+          outcome = judgment.verdict.outcome
+        end
         if outcome == "deny" then return ctx.drop() end
         return ctx.annotate({
           chauffeurTriaged = true,
@@ -90,10 +92,8 @@ mod tests {
         fn new() -> Self {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = env::temp_dir().join(format!(
-                "chauffeur-stall-{}-{id}",
-                process::id(),
-            ));
+            let path = env::temp_dir()
+                .join(format!("chauffeur-stall-{}-{id}", process::id(),));
             fs::create_dir_all(&path).expect("create plugin folder");
             fs::write(path.join("plugin.luau"), PLUGIN).expect("write plugin");
 
@@ -141,13 +141,9 @@ mod tests {
         let mut capabilities = Capabilities::default();
         register_judge(&mut capabilities);
 
-        let sandbox = Sandbox::new(
-            fixture.path(),
-            limits,
-            capabilities,
-            Arc::new(TestClock),
-        )
-        .expect("sandbox");
+        let sandbox =
+            Sandbox::new(fixture.path(), limits, capabilities, Arc::new(TestClock))
+                .expect("sandbox");
         let invocation = Invocation {
             hook: "eventBefore".to_owned(),
             payload,
@@ -178,10 +174,7 @@ mod tests {
         assert_eq!(request.field("author"), Some(&json!("dependabot[bot]")));
         assert_eq!(request.field("body"), Some(&json!("bump")));
         assert_eq!(request.field("kind"), Some(&json!("issue_comment")));
-        assert_eq!(
-            request.evidence().get("event"),
-            Some(&event.to_string()),
-        );
+        assert_eq!(request.evidence().get("event"), Some(&event.to_string()),);
     }
 
     #[test]
@@ -224,10 +217,7 @@ mod tests {
         let non_string = json!({ "author": 7, "body": "ready" });
 
         for payload in [missing, non_string] {
-            assert_eq!(
-                annotated(payload)["chauffeurOutcome"],
-                json!("ask"),
-            );
+            assert_eq!(annotated(payload)["chauffeurOutcome"], json!("ask"),);
         }
     }
 
@@ -246,6 +236,9 @@ mod tests {
             panic!("expected a capability error");
         };
         assert_eq!(name, "judge");
-        assert_eq!(reason, format!("event evidence exceeds {MAX_TEXT_BYTES} bytes"));
+        assert_eq!(
+            reason,
+            format!("event evidence exceeds {MAX_TEXT_BYTES} bytes")
+        );
     }
 }
