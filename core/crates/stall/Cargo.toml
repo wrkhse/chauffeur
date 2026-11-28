@@ -10,8 +10,6 @@ publish.workspace = true
 [dependencies]
 barn-luau.workspace = true
 barn-luau-stall.workspace = true
-chauffeur-judgment.workspace = true
-serde_json.workspace = true
 
 [lints]
 workspace = true

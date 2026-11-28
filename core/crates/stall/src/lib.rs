@@ -1,1 +1,2 @@
-//! This crate hosts the Chauffeur-owned in-process judgment stall adapter.
+//! This crate holds the commit-pinned barn crates until the chauffeur#92
+//! binding lands.
