@@ -148,10 +148,10 @@ fn startup_args() -> std::env::ArgsOs {
 /// Feed a handshake reader into a fresh socket so bytes it buffered past
 /// the `stall.start` reply still reach `serve`.
 fn bridge(
-    upstream: AsyncUnixStream,
+    mut upstream: AsyncUnixStream,
     buffered: Vec<u8>,
 ) -> Result<AsyncUnixStream, io::Error> {
-    let (near, far) = AsyncUnixStream::pair()?;
+    let (near, mut far) = AsyncUnixStream::pair()?;
     let (mut far_read, mut far_write) = far.split();
     let (mut up_read, mut up_write) = upstream.split();
 
