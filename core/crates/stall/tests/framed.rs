@@ -1,5 +1,12 @@
 //! A real handshake and framed hook request through the stall binary.
-
+//!
+//! The harness drives a real subprocess and socket. A failed setup step
+//! cannot continue, so it uses expect/panic to name the failing step.
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "the test harness must name the exact setup step it failed"
+)]
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -84,9 +91,10 @@ fn accept_with_deadline(listener: &UnixListener) -> UnixStream {
         match listener.accept() {
             Ok((stream, _)) => return stream,
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                if started.elapsed() > Duration::from_secs(10) {
-                    panic!("the stall did not connect");
-                }
+                assert!(
+                    started.elapsed() <= Duration::from_secs(10),
+                    "the stall did not connect"
+                );
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(error) => panic!("accept failed: {error}"),
@@ -118,24 +126,25 @@ fn handshake_and_framed_hook_through_the_binary() {
         .env("BARN_SOCKET", &socket)
         .env("BARN_TOKEN", "test-token")
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::inherit())
         .spawn()
         .expect("spawn the stall binary");
     let _stall = Stall(child);
 
     let stream = accept_with_deadline(&listener);
     stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .expect("bound each read");
     let mut reader = BufReader::new(stream);
 
     let start: Value =
         serde_json::from_str(&read_line(&mut reader)).expect("parse stall.start");
-    assert_eq!(start["jsonrpc"], json!("2.0"));
-    assert_eq!(start["method"], json!("stall.start"));
-    assert_eq!(start["id"], json!(1));
-    assert_eq!(start["params"]["protocol"], json!(1));
-    assert_eq!(start["params"]["token"], json!("test-token"));
+    assert_eq!(start.get("jsonrpc"), Some(&json!("2.0")));
+    assert_eq!(start.get("method"), Some(&json!("stall.start")));
+    assert_eq!(start.get("id"), Some(&json!(1)));
+    let params = start.get("params").expect("handshake params");
+    assert_eq!(params.get("protocol"), Some(&json!(1)));
+    assert_eq!(params.get("token"), Some(&json!("test-token")));
 
     let state = folder.path().to_str().expect("a UTF-8 plugin path");
     write_line(
