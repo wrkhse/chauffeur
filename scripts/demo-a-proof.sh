@@ -92,7 +92,6 @@ readonly CORE_WRAPPER="$BIN_DIR/sourcefed-core-wrapper"
 readonly REAL_CORE_BIN="$BIN_DIR/sourcefed-core"
 readonly STDIN_LOG="$LOGS_DIR/sourcefed-core.stdin.log"
 readonly STDERR_LOG="$LOGS_DIR/sourcefed-core.stderr.log"
-readonly POSITIONS_FILE="$SOURCEFED_STATE_DIR/core-follow/demo-a1/positions.json"
 
 PGIDS=()
 tack_pid=0
@@ -309,7 +308,9 @@ assert_result() {
 }
 
 assert_acks() {
-  local ack_count stderr_count stderr_id stdin_lines stderr_lines ticks
+  local ack_count stderr_count stderr_id stdin_lines stderr_lines ticks positions_file
+
+  positions_file=$(run_bounded "$ASSERT_DEADLINE" jq -r '.stateDir + "/positions.json"' "$RESULT_FILE")
 
   # The ack RPC can return before the provider's child-stdin write lands in the logs.
   ticks=$((ACK_LOG_DEADLINE * 10))
@@ -344,9 +345,9 @@ assert_acks() {
     die "delivered $id was acked as $acked_id and reported as $stderr_id"
   fi
 
-  if [[ ! -f "$POSITIONS_FILE" ]]; then die "missing positions file $POSITIONS_FILE"; fi
-  if ! run_bounded "$ASSERT_DEADLINE" jq -e --arg id "$id" '[ .pending[]? | .[1][]? | select(.id == $id) ] | length == 0' "$POSITIONS_FILE" > /dev/null; then
-    die "acked id $id is still pending in $POSITIONS_FILE"
+  if [[ ! -f "$positions_file" ]]; then die "missing positions file $positions_file"; fi
+  if ! run_bounded "$ASSERT_DEADLINE" jq -e --arg id "$id" '[ .pending[]? | .[1][]? | select(.id == $id) ] | length == 0' "$positions_file" > /dev/null; then
+    die "acked id $id is still pending in $positions_file"
   fi
 }
 

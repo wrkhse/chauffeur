@@ -23,6 +23,13 @@ const EXPECTED_ANNOTATIONS = {
   chauffeurOutcome: "skip",
 };
 
+class MissingMonitorIDError extends Error {
+  constructor() {
+    super("monitor.create returned no monitor.id");
+    this.name = "MissingMonitorIDError";
+  }
+}
+
 // Sourcefed's own integration harness is the sink under test: its daemon
 // startup and stopProcess teardown are the ones sourcefed CI relies on, so a
 // hand-rolled fake would prove nothing about the delivery path.
@@ -40,6 +47,7 @@ let daemon;
 let client;
 let subscription;
 let delivered;
+let childStateDir;
 let annotations;
 let annotationProven = false;
 let ackRPCs = 0;
@@ -66,6 +74,16 @@ try {
     every: "5",
   });
   assertEqual(created.ok, true, `monitor.create failed: ${created.error}`);
+
+  const monitorID = created.monitor?.id;
+
+  if (!monitorID) throw new MissingMonitorIDError();
+
+  childStateDir = path.join(
+    stateDir,
+    "core-follow",
+    monitorID.replace(/[^a-zA-Z0-9_-]/g, "_"),
+  );
 
   const received = [];
 
@@ -193,7 +211,7 @@ function writeResult() {
     eventKind: delivered.event.kind,
     annotations,
     ackRPCs,
-    stateDir: path.join(stateDir, "core-follow", target.id),
+    stateDir: childStateDir,
   };
 
   writeFileSync(resultFile, JSON.stringify(result) + "\n");
