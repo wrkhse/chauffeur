@@ -206,17 +206,14 @@ build_plugin() {
 }
 
 write_wrapper() {
-  cat > "$CORE_WRAPPER" <<'WRAPPER'
-#!/usr/bin/env bash
-set -uo pipefail
-
-tee -a "$DEMO_A1_STDIN_LOG" | "$DEMO_A1_REAL_CORE_BIN" "$@" 2> >(tee -a "$DEMO_A1_STDERR_LOG" >&2)
-WRAPPER
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'set -uo pipefail\n'
+    printf '\n'
+    printf 'tee -a %q | %q "$@" 2> >(tee -a %q >&2)\n' "$STDIN_LOG" "$REAL_CORE_BIN" "$STDERR_LOG"
+  } > "$CORE_WRAPPER"
   chmod 0755 "$CORE_WRAPPER"
 
-  export DEMO_A1_REAL_CORE_BIN="$REAL_CORE_BIN"
-  export DEMO_A1_STDIN_LOG="$STDIN_LOG"
-  export DEMO_A1_STDERR_LOG="$STDERR_LOG"
   export SOURCEFED_CORE_FOLLOW_BIN="$CORE_WRAPPER"
 }
 
