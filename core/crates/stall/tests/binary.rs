@@ -9,7 +9,6 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -91,17 +90,25 @@ impl Drop for Stall {
     }
 }
 
-/// Accept on a blocking thread so the wait has one deadline, not a poll loop.
+/// Accept with a bounded poll; a blocking helper thread could outlive a timeout.
 fn accept_with_deadline(listener: UnixListener) -> Result<UnixStream, String> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(listener.accept());
-    });
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| format!("make accept bounded: {error}"))?;
+    let started = Instant::now();
 
-    rx.recv_timeout(Duration::from_secs(10))
-        .map_err(|error| format!("the stall did not connect: {error}"))?
-        .map_err(|error| format!("accept failed: {error}"))
-        .map(|(stream, _)| stream)
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => return Ok(stream),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if started.elapsed() > Duration::from_secs(10) {
+                    return Err("the stall did not connect".to_owned());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => return Err(format!("accept failed: {error}")),
+        }
+    }
 }
 
 fn read_line(reader: &mut BufReader<UnixStream>) -> Result<String, String> {
@@ -185,17 +192,20 @@ fn write_pipelined(
         .map_err(|error| format!("write the reply and hook frame together: {error}"))
 }
 
-/// Wait on a blocking thread so the child is reaped under one deadline.
-fn wait_for_stall(stall: Stall) -> Result<ExitStatus, String> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut stall = stall;
-        let _ = tx.send(stall.0.wait());
-    });
+/// Reap with a bounded poll; a blocking helper thread could outlive a timeout.
+fn wait_for_stall(mut stall: Stall) -> Result<ExitStatus, String> {
+    let started = Instant::now();
 
-    rx.recv_timeout(Duration::from_secs(10))
-        .map_err(|error| format!("the stall did not exit: {error}"))?
-        .map_err(|error| format!("wait for the stall: {error}"))
+    loop {
+        match stall.0.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if started.elapsed() > Duration::from_secs(10) => {
+                return Err("the stall did not exit".to_owned());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(error) => return Err(format!("wait for the stall: {error}")),
+        }
+    }
 }
 
 #[test]
@@ -228,10 +238,10 @@ fn binary_handshake_and_pipelined_hook_are_served() -> Result<(), String> {
     }
 
     drop(reader);
-    // The fake host closed after the verdict, so serve ends with
-    // ServeError::Closed and main returns a named startup/serve error (exit 1).
+    // A closed peer is a clean end of service: main maps ServeError::Closed
+    // to a successful exit, so any other exit code is a real failure.
     let status = wait_for_stall(stall)?;
-    if status.code() != Some(1) {
+    if status.code() != Some(0) {
         return Err(format!("unexpected stall exit: {status}"));
     }
 
