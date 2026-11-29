@@ -21,6 +21,9 @@ return {
       outcome = judgment.verdict.outcome
     end
     if outcome == 'deny' then return ctx.drop() end
+    if outcome ~= 'allow' and outcome ~= 'ask' and outcome ~= 'deny' then
+      outcome = 'ask'
+    end
     return ctx.annotate({
       chauffeurTriaged = 'true',
       chauffeurOutcome = outcome,

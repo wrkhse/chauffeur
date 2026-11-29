@@ -114,11 +114,15 @@ fn hook(folder: &Folder, payload: Value) -> Result<Outcome, HookError> {
     run_hook(folder, payload, Capabilities::default())
 }
 
-/// A judge that answers every comment with allow.
-fn hook_with_judge(folder: &Folder, payload: Value) -> Result<Outcome, HookError> {
+/// A judge that answers every comment with a supplied outcome.
+fn hook_with_judge(
+    folder: &Folder,
+    payload: Value,
+    outcome: Value,
+) -> Result<Outcome, HookError> {
     let mut capabilities = Capabilities::default();
-    capabilities.insert("judge", |_input: Value| -> Result<Value, String> {
-        Ok(json!({ "verdict": { "outcome": "allow" } }))
+    capabilities.insert("judge", move |_input: Value| -> Result<Value, String> {
+        Ok(json!({ "verdict": { "outcome": outcome } }))
     });
 
     run_hook(folder, payload, capabilities)
@@ -194,20 +198,27 @@ fn annotations_are_flat_strings_within_p5_bounds() -> Result<(), String> {
     let cases = [
         (
             json!({ "kind": "timer", "body": "tick" }),
+            json!("allow"),
             json!({ "chauffeurTriaged": "true", "chauffeurOutcome": "skip" }),
         ),
         (
             json!({ "kind": "issue.comment", "author": "alice", "body": "ready" }),
+            json!("allow"),
             json!({ "chauffeurTriaged": "true", "chauffeurOutcome": "allow" }),
+        ),
+        (
+            json!({ "kind": "issue.comment", "author": "alice", "body": "ready" }),
+            json!(42),
+            json!({ "chauffeurTriaged": "true", "chauffeurOutcome": "ask" }),
         ),
     ];
 
-    for (payload, want) in cases {
-        let outcome = match hook_with_judge(&folder, payload) {
-            Ok(outcome) => outcome,
+    for (payload, outcome, want) in cases {
+        let judged = match hook_with_judge(&folder, payload, outcome) {
+            Ok(judged) => judged,
             Err(error) => return Err(format!("hook failed: {error}")),
         };
-        let Outcome::Annotate { fields } = outcome else {
+        let Outcome::Annotate { fields } = judged else {
             return Err("expected an annotate outcome".to_owned());
         };
         let got = Value::Object(fields);
@@ -236,4 +247,19 @@ fn annotations_are_flat_strings_within_p5_bounds() -> Result<(), String> {
     }
 
     Ok(())
+}
+
+#[test]
+fn a_denied_comment_is_dropped() -> Result<(), String> {
+    let folder = new_folder()?;
+    let payload = json!({
+        "kind": "issue.comment",
+        "author": "alice",
+        "body": "ready",
+    });
+
+    match hook_with_judge(&folder, payload, json!("deny")) {
+        Ok(Outcome::Drop) => Ok(()),
+        other => Err(format!("expected a drop outcome, got {other:?}")),
+    }
 }
