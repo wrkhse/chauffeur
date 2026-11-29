@@ -247,6 +247,7 @@ write_wrapper() {
   {
     printf '#!/usr/bin/env bash\n'
     printf 'set -uo pipefail\n'
+    printf 'echo "wrapper started" >> %q\n' "$STDIN_LOG"
     printf '\n'
     printf 'tee -a %q | %q "$@" 2> >(tee -a %q >&2)\n' "$STDIN_LOG" "$REAL_CORE_BIN" "$STDERR_LOG"
   } > "$CORE_WRAPPER"
