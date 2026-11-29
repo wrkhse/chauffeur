@@ -15,6 +15,7 @@ readonly CLONE_DEADLINE=240
 readonly BUILD_DEADLINE=600
 readonly DAEMON_READY_DEADLINE=30
 readonly PROOF_DEADLINE=480
+readonly ACK_LOG_DEADLINE=10
 readonly TERM_GRACE=5
 readonly KILL_GRACE=3
 readonly TIMEOUT_KILL_AFTER=10
@@ -268,7 +269,27 @@ assert_result() {
 }
 
 assert_acks() {
-  local ack_count stderr_count stderr_id
+  local ack_count stderr_count stderr_id stdin_lines stderr_lines ticks
+
+  # The ack RPC can return before the provider's child-stdin write lands in the logs.
+  ticks=$((ACK_LOG_DEADLINE * 10))
+  while (( ticks > 0 )); do
+    stdin_lines=$(run_bounded "$ASSERT_DEADLINE" awk -v want="ack $id" '$0 == want { n++ } END { print n + 0 }' "$STDIN_LOG")
+    stderr_lines=$(run_bounded "$ASSERT_DEADLINE" awk -v want="sourcefed-core: ack $id: 1 event(s) removed" '$0 == want { n++ } END { print n + 0 }' "$STDERR_LOG")
+    if (( stdin_lines > 0 && stderr_lines > 0 )); then break; fi
+    sleep 0.1
+    ticks=$((ticks - 1))
+  done
+  if (( stdin_lines == 0 || stderr_lines == 0 )); then
+    {
+      printf 'demo-a-proof: ack logs did not settle within %s s\n' "$ACK_LOG_DEADLINE"
+      printf -- '--- stdin tail ---\n'
+      tail -n 20 "$STDIN_LOG" || true
+      printf -- '--- stderr tail ---\n'
+      tail -n 20 "$STDERR_LOG" || true
+    } >&2
+    die "expected one stdin ack and one stderr ack for $id after ${ACK_LOG_DEADLINE}s"
+  fi
 
   ack_count=$(run_bounded "$ASSERT_DEADLINE" awk -v want="ack $id" '$0 == want { n++ } END { print n + 0 }' "$STDIN_LOG")
   stderr_count=$(run_bounded "$ASSERT_DEADLINE" awk -v want="sourcefed-core: ack $id: 1 event(s) removed" '$0 == want { n++ } END { print n + 0 }' "$STDERR_LOG")
