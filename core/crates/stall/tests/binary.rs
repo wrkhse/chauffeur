@@ -1,9 +1,9 @@
-//! The shipped binary's successful handshake path through a fake barn host.
+//! The shipped binary's real shutdown contract through a fake barn host.
 //!
-//! The host answers `stall.start` and pipelines a hook frame in the same
-//! write, so the exact verdict proves `run()` carried the buffered bytes
-//! from `from_env` through `into_parts` into the frame reader.
+//! A drain ends `serve` successfully; a peer that just closes is a failure.
+//! Both tests drive the spawned `chauffeur-stall` binary, not a copy of it.
 
+use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -15,6 +15,13 @@ use serde_json::{Value, json};
 
 const MANIFEST: &str = r#"{"name":"chauffeur-triage-framed","needs":[],"tools":[]}"#;
 const EXPECTED_VERDICT: &str = "{\"type\":\"hook\",\"id\":1,\"outcome\":{\"annotate\":{\"fields\":{\"chauffeurOutcome\":\"allow\",\"chauffeurTriaged\":true}}}}\n";
+/// barn/src/cli.rs:30-31 fixes id 3; :385-389 writes this one line.
+const DRAIN_REQUEST: &str =
+    "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"stall.drain\"}\n";
+/// barn-luau-stall/src/serve.rs:522-525 answers a drain with a null result.
+const DRAIN_ACK: &str = "{\"id\":3,\"jsonrpc\":\"2.0\",\"result\":null}\n";
+/// main returns Result<(), MainError>, so Rust reports MainError with Debug.
+const EARLY_CLOSE_ERROR: &str = "Error: Serve(Closed)\n";
 
 const PLUGIN: &str = r#"
 return {
@@ -64,6 +71,10 @@ impl PluginFolder {
     fn socket(&self) -> PathBuf {
         self.0.join("barn.sock")
     }
+
+    fn stderr(&self) -> PathBuf {
+        self.0.join("child.stderr")
+    }
 }
 
 impl Drop for PluginFolder {
@@ -99,7 +110,14 @@ fn accept_with_deadline(listener: &UnixListener) -> Result<UnixStream, String> {
 
     loop {
         match listener.accept() {
-            Ok((stream, _)) => return Ok(stream),
+            Ok((stream, _)) => {
+                // accept() can inherit O_NONBLOCK on macOS/BSD; restore
+                // blocking so the read/write deadlines apply.
+                stream
+                    .set_nonblocking(false)
+                    .map_err(|error| format!("make the peer blocking: {error}"))?;
+                return Ok(stream);
+            }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 if started.elapsed() > Duration::from_secs(10) {
                     return Err("the stall did not connect".to_owned());
@@ -121,18 +139,21 @@ fn read_line(reader: &mut BufReader<UnixStream>) -> Result<String, String> {
 }
 
 /// Spawn the shipped binary with only the variables barn passes to it.
-fn spawn_stall(folder: &PluginFolder) -> Result<Stall, String> {
+fn spawn_stall(folder: &PluginFolder) -> Result<(Stall, PathBuf), String> {
+    let stderr_path = folder.stderr();
+    let stderr = File::create(&stderr_path)
+        .map_err(|error| format!("create the child stderr file: {error}"))?;
     let child = Command::new(env!("CARGO_BIN_EXE_chauffeur-stall"))
         .arg(folder.path())
         .env_clear()
         .env("BARN_SOCKET", folder.socket())
         .env("BARN_TOKEN", "test-token")
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::from(stderr))
         .spawn()
         .map_err(|error| format!("spawn the stall binary: {error}"))?;
 
-    Ok(Stall(child))
+    Ok((Stall(child), stderr_path))
 }
 
 /// Check the whole `stall.start` request against barn's fixed contract.
@@ -208,13 +229,19 @@ fn wait_for_stall(mut stall: Stall) -> Result<ExitStatus, String> {
     }
 }
 
+fn read_stderr(path: &Path) -> Result<String, String> {
+    std::fs::read_to_string(path)
+        .map_err(|error| format!("read child stderr: {error}"))
+}
+
+/// A full exchange ends by barn's drain, not by dropping the peer.
 #[test]
-fn binary_handshake_and_pipelined_hook_are_served() -> Result<(), String> {
+fn binary_serves_a_pipelined_hook_then_a_clean_drain() -> Result<(), String> {
     let folder = PluginFolder::new()?;
     let socket = folder.socket();
     let listener = UnixListener::bind(&socket)
         .map_err(|error| format!("bind a fake barn socket: {error}"))?;
-    let stall = spawn_stall(&folder)?;
+    let (stall, stderr_path) = spawn_stall(&folder)?;
 
     let stream = accept_with_deadline(&listener)?;
     stream
@@ -237,12 +264,54 @@ fn binary_handshake_and_pipelined_hook_are_served() -> Result<(), String> {
         return Err(format!("unexpected hook reply: {verdict}"));
     }
 
+    reader
+        .get_mut()
+        .write_all(DRAIN_REQUEST.as_bytes())
+        .map_err(|error| format!("write the drain request: {error}"))?;
+    let ack = read_line(&mut reader)?;
+    if ack != DRAIN_ACK {
+        return Err(format!("unexpected drain ack: {ack}"));
+    }
+
     drop(reader);
-    // A closed peer is a clean end of service: main maps ServeError::Closed
-    // to a successful exit, so any other exit code is a real failure.
     let status = wait_for_stall(stall)?;
     if status.code() != Some(0) {
-        return Err(format!("unexpected stall exit: {status}"));
+        return Err(format!(
+            "unexpected stall exit: {status}; stderr: {}",
+            read_stderr(&stderr_path)?
+        ));
+    }
+
+    Ok(())
+}
+
+/// A peer that vanishes without a drain is a failure, not a clean exit.
+#[test]
+fn binary_reports_an_early_close() -> Result<(), String> {
+    let folder = PluginFolder::new()?;
+    let socket = folder.socket();
+    let listener = UnixListener::bind(&socket)
+        .map_err(|error| format!("bind a fake barn socket: {error}"))?;
+    let (stall, stderr_path) = spawn_stall(&folder)?;
+
+    let stream = accept_with_deadline(&listener)?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .map_err(|error| format!("bound each read: {error}"))?;
+    let mut reader = BufReader::new(stream);
+    check_handshake(&mut reader)?;
+
+    drop(reader);
+    let status = wait_for_stall(stall)?;
+    if status.code() != Some(1) {
+        return Err(format!(
+            "an early close should fail: {status}; stderr: {}",
+            read_stderr(&stderr_path)?
+        ));
+    }
+    let stderr = read_stderr(&stderr_path)?;
+    if stderr != EARLY_CLOSE_ERROR {
+        return Err(format!("unexpected stall stderr: {stderr}"));
     }
 
     Ok(())

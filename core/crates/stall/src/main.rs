@@ -10,7 +10,6 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use barn_luau_stall::serve::ServeError;
 use barn_stall::client::{from_env, into_parts};
 use chauffeur_stall::{MainError, serve_plugin};
 
@@ -63,11 +62,7 @@ async fn run() -> Result<(), MainError> {
 }
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), MainError> {
-    match run().await {
-        // A peer closing after the last frame is a clean end of service.
-        Err(MainError::Serve(ServeError::Closed)) => Ok(()),
-        other => other,
-    }
+    run().await
 }
 
 #[cfg(test)]
