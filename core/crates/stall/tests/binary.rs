@@ -20,7 +20,7 @@ const DRAIN_REQUEST: &str =
     "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"stall.drain\"}\n";
 /// barn-luau-stall/src/serve.rs:522-525 answers a drain with a null result.
 const DRAIN_ACK: &str = "{\"id\":3,\"jsonrpc\":\"2.0\",\"result\":null}\n";
-/// main returns Result<(), MainError>, so Rust reports MainError with Debug.
+/// The binary's `main` returns `Result<(), MainError>`; Rust prints its `Debug` form.
 const EARLY_CLOSE_ERROR: &str = "Error: Serve(Closed)\n";
 
 const PLUGIN: &str = r#"
