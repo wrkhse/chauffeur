@@ -105,7 +105,7 @@ fn hook(folder: &Folder, payload: Value) -> Result<Outcome, HookError> {
 }
 
 /// Line 18 of the shipped plugin is the nil judge call; barn loads the
-/// plugin under its absolute path as the Luau chunk name.
+/// plugin under a string chunk name that includes its absolute path.
 fn no_judge_error(folder: &Folder) -> String {
     let plugin = folder.plugin();
     let path = plugin.display();
