@@ -100,6 +100,9 @@ jobs:
       - name: Test review bootstrap fail-closed
         shell: bash
         run: bash .github/scripts/test-review-bootstrap.sh
+      - name: Test review input guard
+        shell: bash
+        run: bash .github/scripts/test-review-input-guard.sh
 
   # Scripts and prompt come from the base SHA where present; new files are
   # guard-checked from HEAD. The YAML is editable by a same-repo PR. The
@@ -110,8 +113,10 @@ jobs:
   # Recovery is to re-run the whole Check workflow.
   review:
     needs: [rust, package, pre-commit]
-    # Pull requests from forks get no secrets, so they cannot be reviewed here.
-    if: always() && (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    # Fork PRs fail the required context by name in the guard, before any
+    # secret is read; there is no skipped job. See CONTRIBUTING.md for the
+    # manual review path.
+    if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -136,62 +141,16 @@ jobs:
       issues: write
     steps:
       - name: Require successful dependencies
+        id: guard
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           NEEDS: ${{ toJSON(needs) }}
-        run: |
-          set -euo pipefail
-
-          word() {
-            case "$1" in
-              failure) printf 'red' ;;
-              "") printf 'unknown' ;;
-              *) printf '%s' "$1" ;;
-            esac
-          }
-
-          # Read every need from the matrix, so a future need cannot escape the guard.
-          if ! blocked_rows=$(printf '%s\n' "$NEEDS" \
-            | jq -r 'to_entries[]
-                     | select(.value.result != "success")
-                     | [.key, (.value.result // "")] | @tsv'); then
-            blocked=("needs-results unknown")
-          else
-            blocked=()
-            while IFS=$'\t' read -r name result; do
-              if [[ -n "$name" ]]; then
-                blocked+=("$name $(word "$result")")
-              fi
-            done <<< "$blocked_rows"
-          fi
-
-          if (( ${#blocked[@]} == 0 )); then
-            exit 0
-          fi
-
-          # Name the exact matrix legs that are not green, when check-runs are
-          # readable. APPEND, never reset: a partial legs read must not drop a name.
-          if runs=$(gh api --paginate "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100"); then
-            legs=$(printf '%s\n' "$runs" | jq -s -r '
-              [.[].check_runs[]]
-              | map(select(.name | startswith("package (") or startswith("pre-commit (")))
-              | sort_by(.completed_at // "") | group_by(.name) | map(.[-1])
-              | map(select(.conclusion != "success")
-                    | "\(.name) \(if .conclusion == "failure" then "red" else .conclusion end)")
-              | join(", ")') || legs=""
-            if [[ -n "$legs" ]]; then
-              blocked+=("$legs")
-            fi
-          fi
-
-          message=$(IFS=', '; printf '%s' "${blocked[*]}")
-          echo "::error::review blocked: $message"
-          gh pr comment "$PR" -R "$REPO" --body "review blocked: $message. The required review context is failed by name; no model call was made. Re-run the Check workflow after the dependency is green."
-          exit 1
+        run: bash .github/scripts/guard-review-inputs.sh
 
       # One read of the head's check-runs, no polling. A core gate that is
       # already failed or cancelled cannot be made green by this review; its
@@ -395,7 +354,7 @@ jobs:
       - name: Review (fallback)
         id: review_fallback
         if: >-
-          always() && steps.core_checks.outcome == 'success' &&
+          always() && steps.guard.outputs.allowed == 'true' && steps.core_checks.outcome == 'success' &&
           steps.carry_forward.outputs.carried != 'true' &&
           (steps.review_primary.outcome != 'success' ||
            steps.review_primary.outputs.failed == 'true')
@@ -423,7 +382,7 @@ jobs:
       - name: Post review
         id: post_review
         if: >-
-          always() && steps.core_checks.outcome == 'success' &&
+          always() && steps.guard.outputs.allowed == 'true' && steps.core_checks.outcome == 'success' &&
           steps.carry_forward.outputs.carried != 'true' &&
           ((steps.review_primary.outcome == 'success' &&
             steps.review_primary.outputs.failed == 'false') ||
@@ -443,7 +402,7 @@ jobs:
         run: bash .github/scripts/post-review.sh
       - name: Enforce review verdict
         if: >-
-          always() && steps.core_checks.outcome == 'success' &&
+          always() && steps.guard.outputs.allowed == 'true' && steps.core_checks.outcome == 'success' &&
           (steps.carry_forward.outputs.carried == 'true' || steps.post_review.outcome == 'success')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -454,7 +413,7 @@ jobs:
         run: bash .github/scripts/enforce-review-verdict.sh
       - name: Require a fresh posted review
         if: >-
-          always() && steps.core_checks.outcome == 'success' &&
+          always() && steps.guard.outputs.allowed == 'true' && steps.core_checks.outcome == 'success' &&
           steps.carry_forward.outputs.carried != 'true' &&
           steps.post_review.outcome != 'success'
         shell: bash
