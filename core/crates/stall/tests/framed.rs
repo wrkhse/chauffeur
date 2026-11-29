@@ -17,6 +17,9 @@ use barn_stall::into_parts;
 use chauffeur_stall::{MainError, serve_plugin};
 use serde_json::{Value, json};
 
+const MANIFEST: &str = r#"{"name":"chauffeur-triage-framed","needs":[],"tools":[]}"#;
+const EXPECTED_VERDICT: &str = "{\"type\":\"hook\",\"id\":1,\"outcome\":{\"annotate\":{\"fields\":{\"chauffeurOutcome\":\"allow\",\"chauffeurTriaged\":true}}}}\n";
+
 const PLUGIN: &str = r#"
 return {
   name = 'chauffeur-triage-framed',
@@ -42,33 +45,20 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 struct PluginFolder(PathBuf);
 
 impl PluginFolder {
-    fn new() -> Self {
+    fn new() -> Result<Self, String> {
         let root = std::env::temp_dir().join(format!(
             "chauffeur-framed-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed),
         ));
-        #[expect(
-            clippy::expect_used,
-            reason = "the harness must name the exact step it failed"
-        )]
-        std::fs::create_dir_all(&root).expect("create plugin folder");
-        #[expect(
-            clippy::expect_used,
-            reason = "the harness must name the exact step it failed"
-        )]
-        std::fs::write(root.join("plugin.luau"), PLUGIN).expect("write plugin");
-        #[expect(
-            clippy::expect_used,
-            reason = "the harness must name the exact step it failed"
-        )]
-        std::fs::write(
-            root.join("manifest.json"),
-            r#"{"name":"chauffeur-triage-framed","needs":[],"tools":[]}"#,
-        )
-        .expect("write manifest");
+        std::fs::create_dir_all(&root)
+            .map_err(|error| format!("create plugin folder: {error}"))?;
+        std::fs::write(root.join("plugin.luau"), PLUGIN)
+            .map_err(|error| format!("write plugin: {error}"))?;
+        std::fs::write(root.join("manifest.json"), MANIFEST)
+            .map_err(|error| format!("write manifest: {error}"))?;
 
-        Self(root)
+        Ok(Self(root))
     }
 
     fn path(&self) -> &Path {
@@ -89,42 +79,30 @@ impl Drop for PluginFolder {
 }
 
 /// Accept with a deadline so a missing handshake fails with a name.
-fn accept_with_deadline(listener: &UnixListener) -> UnixStream {
+fn accept_with_deadline(listener: &UnixListener) -> Result<UnixStream, String> {
     let started = Instant::now();
 
     loop {
         match listener.accept() {
-            Ok((stream, _)) => return stream,
+            Ok((stream, _)) => return Ok(stream),
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                assert!(
-                    started.elapsed() <= Duration::from_secs(10),
-                    "the stall did not connect"
-                );
+                if started.elapsed() > Duration::from_secs(10) {
+                    return Err("the stall did not connect".to_owned());
+                }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Err(error) => {
-                #[expect(
-                    clippy::panic,
-                    reason = "the harness must name the exact step it failed"
-                )]
-                panic!("accept failed: {error}")
-            }
+            Err(error) => return Err(format!("accept failed: {error}")),
         }
     }
 }
 
-fn read_line(reader: &mut BufReader<UnixStream>) -> String {
+fn read_line(reader: &mut BufReader<UnixStream>) -> Result<String, String> {
     let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .map_err(|error| format!("read a framed line: {error}"))?;
 
-    if let Err(error) = reader.read_line(&mut line) {
-        #[expect(
-            clippy::panic,
-            reason = "the harness must name the exact step it failed"
-        )]
-        panic!("read a framed line: {error}");
-    }
-
-    line
+    Ok(line)
 }
 
 /// One real `issue.comment` hook frame, in barn's wire shape.
@@ -144,6 +122,59 @@ fn hook_request() -> Value {
             },
         },
     })
+}
+
+/// Check the real `stall.start` request the stall wrote.
+fn check_handshake(reader: &mut BufReader<UnixStream>) -> Result<(), String> {
+    let line = read_line(reader)?;
+    let start: Value = serde_json::from_str(&line)
+        .map_err(|error| format!("parse stall.start: {error}"))?;
+
+    if start.get("jsonrpc") != Some(&json!("2.0")) {
+        return Err(format!("unexpected jsonrpc: {start}"));
+    }
+    if start.get("method") != Some(&json!("stall.start")) {
+        return Err(format!("unexpected method: {start}"));
+    }
+    if start.get("id") != Some(&json!(1)) {
+        return Err(format!("unexpected id: {start}"));
+    }
+
+    let params = start
+        .get("params")
+        .ok_or_else(|| format!("missing handshake params: {start}"))?;
+    if params.get("protocol") != Some(&json!(1)) {
+        return Err(format!("unexpected protocol: {params}"));
+    }
+    if params.get("token") != Some(&json!("test-token")) {
+        return Err(format!("unexpected token: {params}"));
+    }
+
+    Ok(())
+}
+
+/// Write the reply and hook frame together so the handshake reader buffers it.
+fn write_pipelined(
+    reader: &mut BufReader<UnixStream>,
+    state: &str,
+) -> Result<(), String> {
+    let reply = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": { "state": state },
+    });
+
+    let mut both = serde_json::to_vec(&reply)
+        .map_err(|error| format!("encode the handshake reply: {error}"))?;
+    both.push(b'\n');
+    let mut hook = serde_json::to_vec(&hook_request())
+        .map_err(|error| format!("encode the hook frame: {error}"))?;
+    hook.push(b'\n');
+    both.extend_from_slice(&hook);
+    reader
+        .get_mut()
+        .write_all(&both)
+        .map_err(|error| format!("write the reply and hook frame together: {error}"))
 }
 
 /// Run the shipped `serve_plugin` over barn's real handshake.
@@ -171,19 +202,15 @@ fn stall_side(socket: PathBuf, folder: PathBuf) -> Result<(), String> {
 }
 
 #[test]
-fn shipped_serve_plugin_serves_a_hook_frame_pipelined_with_the_reply() {
-    let folder = PluginFolder::new();
+fn shipped_serve_plugin_serves_a_hook_frame_pipelined_with_the_reply()
+-> Result<(), String> {
+    let folder = PluginFolder::new()?;
     let socket = folder.socket();
-    #[expect(
-        clippy::expect_used,
-        reason = "the harness must name the exact step it failed"
-    )]
-    let listener = UnixListener::bind(&socket).expect("bind a fake barn socket");
-    #[expect(
-        clippy::expect_used,
-        reason = "the harness must name the exact step it failed"
-    )]
-    listener.set_nonblocking(true).expect("make accept bounded");
+    let listener = UnixListener::bind(&socket)
+        .map_err(|error| format!("bind a fake barn socket: {error}"))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| format!("make accept bounded: {error}"))?;
 
     let (done_tx, done_rx) = mpsc::channel();
     let client_folder = folder.path().to_path_buf();
@@ -192,109 +219,41 @@ fn shipped_serve_plugin_serves_a_hook_frame_pipelined_with_the_reply() {
         let _ = done_tx.send(result);
     });
 
-    let stream = accept_with_deadline(&listener);
-    #[expect(
-        clippy::expect_used,
-        reason = "the harness must name the exact step it failed"
-    )]
+    let stream = accept_with_deadline(&listener)?;
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
-        .expect("bound each read");
-    #[expect(
-        clippy::expect_used,
-        reason = "the harness must name the exact step it failed"
-    )]
+        .map_err(|error| format!("bound each read: {error}"))?;
     stream
         .set_write_timeout(Some(Duration::from_secs(10)))
-        .expect("bound each write");
+        .map_err(|error| format!("bound each write: {error}"))?;
     let mut reader = BufReader::new(stream);
+    check_handshake(&mut reader)?;
 
-    #[expect(
-        clippy::expect_used,
-        reason = "the harness must name the exact step it failed"
-    )]
-    let start: Value =
-        serde_json::from_str(&read_line(&mut reader)).expect("parse stall.start");
-    assert_eq!(start.get("jsonrpc"), Some(&json!("2.0")));
-    assert_eq!(start.get("method"), Some(&json!("stall.start")));
-    assert_eq!(start.get("id"), Some(&json!(1)));
-    #[expect(
-        clippy::expect_used,
-        reason = "the harness must name the exact step it failed"
-    )]
-    let params = start.get("params").expect("handshake params");
-    assert_eq!(params.get("protocol"), Some(&json!(1)));
-    assert_eq!(params.get("token"), Some(&json!("test-token")));
+    let state = folder
+        .path()
+        .to_str()
+        .ok_or_else(|| "a UTF-8 plugin path".to_owned())?;
+    write_pipelined(&mut reader, state)?;
 
-    #[expect(
-        clippy::expect_used,
-        reason = "the harness must name the exact step it failed"
-    )]
-    let state = folder.path().to_str().expect("a UTF-8 plugin path");
-    let reply = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "result": { "state": state },
-    });
-
-    // One write: the handshake reply and the first hook frame. A reader that
-    // keeps only its reply drops the frame; barn's into_parts hands the
-    // buffered remainder to serve.
-    #[expect(
-        clippy::expect_used,
-        reason = "the harness must name the exact step it failed"
-    )]
-    let mut both = serde_json::to_vec(&reply).expect("encode the handshake reply");
-    both.push(b'\n');
-    #[expect(
-        clippy::expect_used,
-        reason = "the harness must name the exact step it failed"
-    )]
-    let mut hook =
-        serde_json::to_vec(&hook_request()).expect("encode the hook frame");
-    hook.push(b'\n');
-    both.extend_from_slice(&hook);
-    #[expect(
-        clippy::expect_used,
-        reason = "the harness must name the exact step it failed"
-    )]
-    reader
-        .get_mut()
-        .write_all(&both)
-        .expect("write the reply and hook frame together");
-
-    let mut verdict = String::new();
-    if let Err(error) = reader.read_line(&mut verdict) {
-        #[expect(
-            clippy::panic,
-            reason = "the harness must name the exact step it failed"
-        )]
-        panic!("read the hook reply: {error}");
+    let verdict = read_line(&mut reader)?;
+    if verdict != EXPECTED_VERDICT {
+        return Err(format!("unexpected hook reply: {verdict}"));
     }
-    assert_eq!(
-        verdict,
-        "{\"type\":\"hook\",\"id\":1,\"outcome\":{\"annotate\":{\"fields\":{\"chauffeurOutcome\":\"allow\",\"chauffeurTriaged\":true}}}}\n",
-    );
 
     drop(reader);
     match done_rx.recv_timeout(Duration::from_secs(10)) {
         Ok(Err(message)) => {
-            assert_eq!(message, MainError::Serve(ServeError::Closed).to_string());
+            let expected = MainError::Serve(ServeError::Closed).to_string();
+            if message != expected {
+                return Err(format!("unexpected stall result: {message}"));
+            }
         }
         Ok(Ok(())) => {
-            #[expect(
-                clippy::panic,
-                reason = "the harness must name the exact step it failed"
-            )]
-            panic!("the stall side finished without a closed peer")
+            return Err("the stall side finished without a closed peer".to_owned());
         }
-        Err(error) => {
-            #[expect(
-                clippy::panic,
-                reason = "the harness must name the exact step it failed"
-            )]
-            panic!("the stall side did not finish: {error}")
-        }
+        Err(error) => return Err(format!("the stall side did not finish: {error}")),
     }
     let _ = client.join();
+
+    Ok(())
 }
