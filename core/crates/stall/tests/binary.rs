@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -79,7 +79,15 @@ struct Stall(Child);
 impl Drop for Stall {
     fn drop(&mut self) {
         let _ = self.0.kill();
-        let _ = self.0.wait();
+        // Drop cannot move the Child into a thread, so keep the reap bounded.
+        let started = Instant::now();
+
+        while started.elapsed() <= Duration::from_secs(5) {
+            match self.0.try_wait() {
+                Ok(Some(_)) | Err(_) => return,
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
     }
 }
 
@@ -220,9 +228,12 @@ fn binary_handshake_and_pipelined_hook_are_served() -> Result<(), String> {
     }
 
     drop(reader);
-    // A closed peer ends serve with ServeError::Closed, so main exits 1 here;
-    // waiting only reaps the child after the exact verdict was delivered.
-    let _ = wait_for_stall(stall)?;
+    // The fake host closed after the verdict, so serve ends with
+    // ServeError::Closed and main returns a named startup/serve error (exit 1).
+    let status = wait_for_stall(stall)?;
+    if status.code() != Some(1) {
+        return Err(format!("unexpected stall exit: {status}"));
+    }
 
     Ok(())
 }
