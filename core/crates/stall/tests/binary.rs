@@ -175,20 +175,27 @@ fn check_handshake(reader: &mut BufReader<UnixStream>) -> Result<(), String> {
     Ok(())
 }
 
-/// Write the reply and hook frame together so the handshake reader buffers it.
-fn write_pipelined(
-    reader: &mut BufReader<UnixStream>,
-    state: &str,
-) -> Result<(), String> {
+/// Encode the one-line stall.start reply the fake host sends.
+fn encode_reply(state: &str) -> Result<Vec<u8>, String> {
     let reply = json!({
         "jsonrpc": "2.0",
         "id": 1,
         "result": { "state": state },
     });
 
-    let mut both = serde_json::to_vec(&reply)
+    let mut line = serde_json::to_vec(&reply)
         .map_err(|error| format!("encode the handshake reply: {error}"))?;
-    both.push(b'\n');
+    line.push(b'\n');
+
+    Ok(line)
+}
+
+/// Write the reply and hook frame together so the handshake reader buffers it.
+fn write_pipelined(
+    reader: &mut BufReader<UnixStream>,
+    state: &str,
+) -> Result<(), String> {
+    let mut both = encode_reply(state)?;
     let mut hook = serde_json::to_vec(&json!({
         "type": "hook",
         "id": 1,
@@ -300,6 +307,16 @@ fn binary_reports_an_early_close() -> Result<(), String> {
         .map_err(|error| format!("bound each read: {error}"))?;
     let mut reader = BufReader::new(stream);
     check_handshake(&mut reader)?;
+
+    // Complete the handshake, then vanish before any drain: serve must fail.
+    let state = folder
+        .path()
+        .to_str()
+        .ok_or_else(|| "a UTF-8 plugin path".to_owned())?;
+    reader
+        .get_mut()
+        .write_all(&encode_reply(state)?)
+        .map_err(|error| format!("write the handshake reply: {error}"))?;
 
     drop(reader);
     let status = wait_for_stall(stall)?;
