@@ -91,11 +91,6 @@ jobs:
         run: rustup toolchain install stable --profile minimal --component rustfmt
       - name: Pre-commit hook selftest
         run: bash .github/scripts/test-pre-commit.sh
-      - name: TEMP proof - force pre-commit red
-        shell: bash
-        run: |
-          echo "::error::temporary proof: pre-commit dependency forced red"
-          exit 1
 
   # Scripts and prompt come from the base SHA where present; new files are
   # guard-checked from HEAD. The YAML is editable by a same-repo PR. The
