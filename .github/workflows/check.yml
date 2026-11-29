@@ -147,6 +147,45 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # A PR must not supply the scripts that judge it. Unchanged scripts and
+      # the prompt come from the base SHA; a base-absent new file comes from
+      # HEAD only after a git cat-file check, so a later PR cannot replace a
+      # based script through an unguarded restore.
+      - name: Pin review scripts to the base commit
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git cat-file -e "${BASE_SHA}^{commit}"
+          # The review job must use exactly the base scripts tree: drop the
+          # PR's whole tree first so unlisted PR-added scripts cannot survive.
+          rm -rf -- .github/scripts
+          git checkout "$BASE_SHA" -- .github/scripts
+          # Only these allowlisted files may be restored from HEAD, and only
+          # when the PR adds them. check-review-output.sh and
+          # guard-review-inputs.sh are new in this PR; the others already exist in base.
+          # error for an allowlisted file absent from base and not added.
+          for f in \
+            .github/scripts/guard-review-inputs.sh \
+            .github/scripts/review-prompt.txt \
+            .github/scripts/enforce-review-verdict.sh \
+            .github/scripts/enforce-review-verdict.jq \
+            .github/scripts/test-enforce-verdict.sh \
+            .github/scripts/check-review-output.sh
+          do
+            add_status=$(git diff --name-status "$BASE_SHA" HEAD -- "$f")
+            if git cat-file -e "$BASE_SHA:$f" 2>/dev/null; then
+              continue
+            elif [ "$add_status" = "A"$'\t'"$f" ]; then
+              git cat-file -e "$BASE_SHA:$f" || git checkout HEAD -- "$f"
+              echo "::notice::$f is added by this PR; restored from HEAD"
+            else
+              echo "::error::$f is absent from base and not added by this PR; refusing HEAD fallback"
+              exit 1
+            fi
+          done
+          git status --short -- .github/scripts
       - name: Require successful dependencies
         id: guard
         shell: bash
@@ -189,45 +228,6 @@ jobs:
             echo "::error::Core gate failed or was cancelled at $HEAD_SHA: $failed"
             exit 1
           fi
-
-      # A PR must not supply the scripts that judge it. Unchanged scripts and
-      # the prompt come from the base SHA; a base-absent new file comes from
-      # HEAD only after a git cat-file check, so a later PR cannot replace a
-      # based script through an unguarded restore.
-      - name: Pin review scripts to the base commit
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          git cat-file -e "${BASE_SHA}^{commit}"
-          # The review job must use exactly the base scripts tree: drop the
-          # PR's whole tree first so unlisted PR-added scripts cannot survive.
-          rm -rf -- .github/scripts
-          git checkout "$BASE_SHA" -- .github/scripts
-          # Only these allowlisted files may be restored from HEAD, and only
-          # when the PR adds them. check-review-output.sh is new in this PR;
-          # the others already exist in base. The loop below names an
-          # error for an allowlisted file absent from base and not added.
-          for f in \
-            .github/scripts/review-prompt.txt \
-            .github/scripts/enforce-review-verdict.sh \
-            .github/scripts/enforce-review-verdict.jq \
-            .github/scripts/test-enforce-verdict.sh \
-            .github/scripts/check-review-output.sh
-          do
-            add_status=$(git diff --name-status "$BASE_SHA" HEAD -- "$f")
-            if git cat-file -e "$BASE_SHA:$f" 2>/dev/null; then
-              continue
-            elif [ "$add_status" = "A"$'\t'"$f" ]; then
-              git cat-file -e "$BASE_SHA:$f" || git checkout HEAD -- "$f"
-              echo "::notice::$f is added by this PR; restored from HEAD"
-            else
-              echo "::error::$f is absent from base and not added by this PR; refusing HEAD fallback"
-              exit 1
-            fi
-          done
-          git status --short -- .github/scripts
       - name: Fetch PR metadata
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

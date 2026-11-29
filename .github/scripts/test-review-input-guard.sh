@@ -142,6 +142,26 @@ if printf '%s\n' "$job_if" | grep -qF 'head.repo.full_name'; then
   exit 1
 fi
 
+# The guard runs on pinned scripts: the base-commit pin must precede it.
+if ! awk '
+  index($0, "- name: Pin review scripts to the base commit") { pinned = 1 }
+  index($0, "- name: Require successful dependencies") && !pinned {
+    early = 1; exit
+  }
+  END { exit early }
+' "$block"; then
+  printf 'FAIL: guard step appears before the trusted-script pin\n' >&2
+  exit 1
+fi
+printf 'ok: trusted scripts pinned before guard\n'
+
+# The guard itself must come from the base, never from the PR under review.
+if ! grep -qF '            .github/scripts/guard-review-inputs.sh \' "$block"; then
+  printf 'FAIL: guard script is not in the base-script pin allowlist\n' >&2
+  exit 1
+fi
+printf 'ok: guard script restored from base allowlist\n'
+
 gate_count=$({ grep -oF -- "$gate" "$block" || true; } | wc -l | tr -d '[:space:]')
 if [ "$gate_count" -lt 4 ]; then
   printf 'FAIL: expected at least 4 guard gates in review job, found %s\n' \
