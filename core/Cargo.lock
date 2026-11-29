@@ -11,7 +11,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 [[package]]
 name = "barn-luau"
 version = "0.1.0"
-source = "git+https://github.com/wrkhse/barn?rev=95065f654e109de8153cf97643047be438f485b0#95065f654e109de8153cf97643047be438f485b0"
+source = "git+https://github.com/wrkhse/barn?rev=53e5f8e1cd43010291d0d4a39cb8f412e69b5b5d#53e5f8e1cd43010291d0d4a39cb8f412e69b5b5d"
 dependencies = [
  "mlua",
  "serde",
@@ -21,7 +21,7 @@ dependencies = [
 [[package]]
 name = "barn-luau-stall"
 version = "0.1.0"
-source = "git+https://github.com/wrkhse/barn?rev=95065f654e109de8153cf97643047be438f485b0#95065f654e109de8153cf97643047be438f485b0"
+source = "git+https://github.com/wrkhse/barn?rev=53e5f8e1cd43010291d0d4a39cb8f412e69b5b5d#53e5f8e1cd43010291d0d4a39cb8f412e69b5b5d"
 dependencies = [
  "barn-luau",
  "barn-stall",
@@ -33,7 +33,7 @@ dependencies = [
 [[package]]
 name = "barn-stall"
 version = "0.1.0"
-source = "git+https://github.com/wrkhse/barn?rev=95065f654e109de8153cf97643047be438f485b0#95065f654e109de8153cf97643047be438f485b0"
+source = "git+https://github.com/wrkhse/barn?rev=53e5f8e1cd43010291d0d4a39cb8f412e69b5b5d#53e5f8e1cd43010291d0d4a39cb8f412e69b5b5d"
 dependencies = [
  "serde",
  "serde_json",
@@ -102,8 +102,10 @@ version = "0.1.0-rc.1"
 dependencies = [
  "barn-luau",
  "barn-luau-stall",
+ "barn-stall",
  "chauffeur-judgment",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
