@@ -1,3 +1,6 @@
+# Development uses this pinned nightly for rustfmt, clippy and cargo-mutants.
+# The crate MSRV is deliberately 1.100 (rust-version in Cargo.toml); the nightly
+# is a dev toolchain, not the MSRV. Raise both together when updating either.
 [toolchain]
 channel = "nightly-2026-10-25"
 components = ["rustfmt", "clippy", "rust-analyzer"]

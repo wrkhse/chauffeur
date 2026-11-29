@@ -171,6 +171,7 @@ fn check_len(name: &'static str, text: &str, max: usize) -> Result<(), TraceErro
 #[serde(try_from = "TraceFile")]
 pub struct Trace {
     events: Vec<TraceEvent>,
+    #[serde(skip_serializing)]
     dropped: usize,
 }
 
@@ -333,7 +334,7 @@ mod tests {
     }
 
     #[test]
-    fn serializes_tagged_events_and_explicit_dropped_count() {
+    fn serializes_only_events_and_round_trips() {
         let mut trace = Trace::new();
         trace.push(started());
         trace.push(
@@ -350,12 +351,26 @@ mod tests {
             r#"{"kind":"rule_opinion","rule":"shell-guard","outcome":"ask","#,
             r#""reason":"shell path"},"#,
             r#"{"kind":"decided","rule":"shell-guard","outcome":"ask"},"#,
-            r#"{"kind":"finished"}],"dropped":0}"#,
+            r#"{"kind":"finished"}]}"#,
         );
 
         assert_eq!(serde_json::to_string(&trace).unwrap(), json);
-        let file = json!({ "events": trace.events() });
-        assert_eq!(serde_json::from_value::<Trace>(file).unwrap(), trace);
+        assert_eq!(serde_json::from_str::<Trace>(json).unwrap(), trace);
+    }
+
+    #[test]
+    fn serialized_trace_reads_back() {
+        let mut trace = Trace::new();
+        trace.push(started());
+        trace.finish();
+        assert_eq!(trace.dropped(), 0);
+
+        let json = serde_json::to_string(&trace).unwrap();
+
+        assert!(!json.contains("dropped"));
+        let parsed = serde_json::from_str::<Trace>(&json).unwrap();
+        assert_eq!(parsed, trace);
+        assert_eq!(parsed.dropped(), 0);
     }
 
     #[test]
