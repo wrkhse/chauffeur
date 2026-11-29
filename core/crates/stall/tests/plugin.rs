@@ -136,7 +136,7 @@ fn hook_with_judgment(
 ) -> Result<Outcome, HookError> {
     let mut capabilities = Capabilities::default();
     capabilities.insert("judge", move |_input: Value| -> Result<Value, String> {
-        Ok(judgment)
+        Ok(judgment.clone())
     });
 
     run_hook(folder, payload, capabilities)
