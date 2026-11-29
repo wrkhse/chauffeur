@@ -120,8 +120,15 @@ fn hook_with_judge(
     payload: Value,
     outcome: Value,
 ) -> Result<Outcome, HookError> {
+    let expected_input = payload.clone();
     let mut capabilities = Capabilities::default();
-    capabilities.insert("judge", move |_input: Value| -> Result<Value, String> {
+    capabilities.insert("judge", move |input: Value| -> Result<Value, String> {
+        if input != expected_input {
+            return Err(format!(
+                "judge received {input}, expected {expected_input}"
+            ));
+        }
+
         Ok(json!({ "verdict": { "outcome": outcome } }))
     });
 
@@ -134,8 +141,15 @@ fn hook_with_judgment(
     payload: Value,
     judgment: Value,
 ) -> Result<Outcome, HookError> {
+    let expected_input = payload.clone();
     let mut capabilities = Capabilities::default();
-    capabilities.insert("judge", move |_input: Value| -> Result<Value, String> {
+    capabilities.insert("judge", move |input: Value| -> Result<Value, String> {
+        if input != expected_input {
+            return Err(format!(
+                "judge received {input}, expected {expected_input}"
+            ));
+        }
+
         Ok(judgment.clone())
     });
 
@@ -148,7 +162,9 @@ fn no_judge_error(folder: &Folder) -> String {
     let plugin = folder.plugin();
     let path = plugin.display();
 
-    format!("runtime error: [string \"{path}\"]:18: attempt to call a nil value")
+    format!(
+        "runtime error: [string \"{path}\"]:18: attempt to call a nil value\nstack traceback:\n\t[C]: in ?\n\t[string \"{path}\"]:18: in function 'eventBefore'"
+    )
 }
 
 fn new_folder() -> Result<Folder, String> {
@@ -180,8 +196,8 @@ fn a_non_comment_event_is_skipped_without_a_judge() -> Result<(), String> {
 
 #[test]
 fn a_comment_without_a_judge_is_a_script_error() -> Result<(), String> {
-    // sourcefed keeps an event whose hook fails; only the Lua error message
-    // is pinned, not mlua's traceback formatting.
+    // sourcefed keeps an event whose hook fails; the exact script error,
+    // including its traceback, is the proof.
     let folder = new_folder()?;
     let expected = no_judge_error(&folder);
     let payload = json!({
@@ -192,15 +208,10 @@ fn a_comment_without_a_judge_is_a_script_error() -> Result<(), String> {
 
     match hook(&folder, payload) {
         Err(HookError::Engine(EngineError::Script(message))) => {
-            // The traceback is mlua's formatting, which changes with a dependency
-            // bump without any behaviour change; the error variant plus the exact
-            // message line is the contract.
-            let (first, _) = message.split_once('\n').ok_or_else(|| {
-                format!("expected a message and traceback, got {message}")
-            })?;
-
-            if first != expected {
-                return Err(format!("expected {expected}, got {first}"));
+            // The expected text includes mlua's traceback as barn reports it;
+            // an mlua bump must update this exact string.
+            if message != expected {
+                return Err(format!("expected {expected}, got {message}"));
             }
 
             Ok(())
