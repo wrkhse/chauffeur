@@ -99,7 +99,7 @@ jobs:
   review:
     needs: [rust, package, pre-commit]
     # Pull requests from forks get no secrets, so they cannot be reviewed here.
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    if: always() && (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -123,6 +123,65 @@ jobs:
       pull-requests: write
       issues: write
     steps:
+      - name: Require successful dependencies
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          NEEDS_RUST: ${{ needs.rust.result }}
+          NEEDS_PACKAGE: ${{ needs.package.result }}
+          NEEDS_PRE_COMMIT: ${{ needs.pre-commit.result }}
+        run: |
+          set -euo pipefail
+
+          word() {
+            case "$1" in
+              failure) printf 'red' ;;
+              *) printf '%s' "$1" ;;
+            esac
+          }
+
+          add_blocked() {
+            blocked+=("$1 $(word "$2")")
+          }
+
+          blocked=()
+          if [[ "$NEEDS_RUST" != success ]]; then
+            add_blocked rust "$NEEDS_RUST"
+          fi
+          if [[ "$NEEDS_PACKAGE" != success ]]; then
+            add_blocked package "$NEEDS_PACKAGE"
+          fi
+          if [[ "$NEEDS_PRE_COMMIT" != success ]]; then
+            add_blocked pre-commit "$NEEDS_PRE_COMMIT"
+          fi
+          if (( ${#blocked[@]} == 0 )); then
+            exit 0
+          fi
+
+          # Name the exact matrix legs that are not green, when check-runs are
+          # readable. Example: review blocked: pre-commit (macos-latest) red.
+          if runs=$(gh api --paginate "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100"); then
+            legs=$(printf '%s\n' "$runs" | jq -s -r '
+              [.[].check_runs[]]
+              | map(select(.name | startswith("package (") or startswith("pre-commit (")))
+              | sort_by(.completed_at // "") | group_by(.name) | map(.[-1])
+              | map(select(.conclusion != "success")
+                    | "\(.name) \(if .conclusion == "failure" then "red" else .conclusion end)")
+              | join(", ")')
+            if [[ -n "$legs" ]]; then
+              blocked=()
+              if [[ "$NEEDS_RUST" != success ]]; then
+                add_blocked rust "$NEEDS_RUST"
+              fi
+              blocked+=("$legs")
+            fi
+          fi
+
+          echo "::error::review blocked: $(IFS=', '; printf '%s' "${blocked[*]}")"
+          exit 1
+
       # One read of the head's check-runs, no polling. A core gate that is
       # already failed or cancelled cannot be made green by this review; its
       # own required check still blocks the merge. Only each name's newest run
