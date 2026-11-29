@@ -20,7 +20,7 @@ const stderrLog = requireEnv("DEMO_A1_STDERR_LOG");
 const target = { kind: "program", id: "demo-a1" };
 const EXPECTED_ANNOTATIONS = {
   chauffeurTriaged: "true",
-  chauffeurOutcome: "allow",
+  chauffeurOutcome: "skip",
 };
 
 // Sourcefed's own integration harness is the sink under test: its daemon

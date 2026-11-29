@@ -301,7 +301,7 @@ assert_result() {
   if [[ ! -f "$RESULT_FILE" ]]; then die "missing result file $RESULT_FILE"; fi
 
   id=$(run_bounded "$ASSERT_DEADLINE" jq -r '.id' "$RESULT_FILE")
-  if ! run_bounded "$ASSERT_DEADLINE" jq -e '.eventKind == "timer.fired" and .annotations == {"chauffeurTriaged": "true", "chauffeurOutcome": "allow"} and .ackRPCs == 1 and ((.id | startswith("timer:demo:")) == true)' "$RESULT_FILE" > /dev/null; then
+  if ! run_bounded "$ASSERT_DEADLINE" jq -e '.eventKind == "timer.fired" and .annotations == {"chauffeurTriaged": "true", "chauffeurOutcome": "skip"} and .ackRPCs == 1 and ((.id | startswith("timer:demo:")) == true)' "$RESULT_FILE" > /dev/null; then
     die "result.json does not match the expected triage outcome"
   fi
 }
