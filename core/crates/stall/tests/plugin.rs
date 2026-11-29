@@ -66,6 +66,15 @@ enum HookError {
     Engine(EngineError),
 }
 
+impl std::fmt::Display for HookError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Setup(reason) => write!(formatter, "setup failed: {reason}"),
+            Self::Engine(error) => write!(formatter, "engine failed: {error}"),
+        }
+    }
+}
+
 /// Run one hook with no capabilities at all, so any judge call fails.
 fn hook(folder: &Folder, payload: Value) -> Result<Outcome, HookError> {
     let limits = match Limits::new(16 * 1024 * 1024, 500) {
@@ -114,7 +123,7 @@ fn a_non_comment_event_is_skipped_without_a_judge() -> Result<(), String> {
     let outcome = match hook(&folder, payload) {
         Ok(outcome) => outcome,
         Err(error) => {
-            return Err(format!("a non-comment event needs no judge: {error:?}"));
+            return Err(format!("a non-comment event needs no judge: {error}"));
         }
     };
     let Outcome::Annotate { fields } = outcome else {
