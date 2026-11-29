@@ -115,9 +115,11 @@ try {
   );
   annotationProven = true;
 
+  const queuedID = delivered.id;
+
   const acked = await client.request("monitor.ack", {
     target,
-    eventIDs: [delivered.event.id],
+    eventIDs: [queuedID],
   });
   ackRPCs += 1;
   assertEqual(acked.ok, true, `monitor.ack failed: ${acked.error}`);
@@ -126,10 +128,10 @@ try {
     async () => {
       const listed = await client.request("monitor.events", { target });
 
-      return !listed.events.some((entry) => entry.id === delivered.event.id);
+      return !listed.events.some((entry) => entry.id === queuedID);
     },
     ACK_TIMEOUT_MS,
-    `acked ${delivered.event.id} still queued after ${ACK_TIMEOUT_MS}ms`,
+    `acked ${queuedID} still queued after ${ACK_TIMEOUT_MS}ms`,
   );
 
   const ackLogLine = `sourcefed-core: ack ${delivered.event.id}: 1 event(s) removed`;

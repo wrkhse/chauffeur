@@ -66,7 +66,7 @@ readonly ASSERT_DEADLINE=30
 : "${RUNNER_TEMP:?RUNNER_TEMP is required}"
 : "${GITHUB_STEP_SUMMARY:?GITHUB_STEP_SUMMARY is required}"
 
-readonly PLUGIN_DIR="$REPO_ROOT/plugins/chauffeur-triage"
+readonly PLUGIN_DIR="$REPO_ROOT/core/plugins/chauffeur-triage"
 readonly HARNESS_SRC="$REPO_ROOT/scripts/demo-a-proof.mjs"
 
 readonly PROOF_ROOT="$RUNNER_TEMP/demo-a1"
