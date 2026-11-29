@@ -33,6 +33,16 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
+      - name: Demo A proof cache key
+        id: demo_a_key
+        working-directory: ${{ github.workspace }}
+        run: bash scripts/demo-a-proof.sh --cache-key >> "$GITHUB_OUTPUT"
+      - name: Demo A peer cache
+        id: demo_a_cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/demo-a1-cache
+          key: ${{ steps.demo_a_key.outputs.key }}
       - name: Rust toolchain
         run: |
           set -euo pipefail

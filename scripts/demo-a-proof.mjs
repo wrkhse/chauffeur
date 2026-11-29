@@ -1,10 +1,11 @@
-import { copyFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { deepStrictEqual } from "node:assert/strict";
 import { connectDaemonClient } from "@sourcefed/daemon";
 
 const EVENT_TIMEOUT_MS = timeoutFromEnv("DEMO_A1_EVENT_TIMEOUT_MS", 30_000);
 const ACK_TIMEOUT_MS = timeoutFromEnv("DEMO_A1_ACK_TIMEOUT_MS", 10_000);
+const ACK_LOG_TIMEOUT_MS = 10_000;
 const CLOSE_TIMEOUT_MS = 10_000;
 const POLL_MS = 100;
 
@@ -14,6 +15,7 @@ const stateDir = requireEnv("DEMO_A1_SF_STATE");
 const coreBin = requireEnv("DEMO_A1_CORE_WRAPPER");
 const resultFile = requireEnv("DEMO_A1_RESULT");
 const sourcefedDir = requireEnv("DEMO_A1_SOURCEFED_DIR");
+const stderrLog = requireEnv("DEMO_A1_STDERR_LOG");
 
 const target = { kind: "program", id: "demo-a1" };
 const EXPECTED_ANNOTATIONS = {
@@ -128,6 +130,17 @@ try {
     },
     ACK_TIMEOUT_MS,
     `acked ${delivered.event.id} still queued after ${ACK_TIMEOUT_MS}ms`,
+  );
+
+  const ackLogLine = `sourcefed-core: ack ${delivered.event.id}: 1 event(s) removed`;
+
+  await pollUntil(
+    () =>
+      readFileSync(stderrLog, "utf8")
+        .split("\n")
+        .some((line) => line === ackLogLine),
+    ACK_LOG_TIMEOUT_MS,
+    `no exact ack log line in ${stderrLog} within ${ACK_LOG_TIMEOUT_MS}ms: ${ackLogLine}`,
   );
 
   writeResult();

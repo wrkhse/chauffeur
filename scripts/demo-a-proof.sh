@@ -6,9 +6,51 @@ set -euo pipefail
 # process starts in its own session; the single EXIT trap signals those
 # sessions and removes the proof root, preserving the incoming exit status.
 
+die() {
+  printf 'demo-a-proof: %s\n' "$*" >&2
+  exit 1
+}
+
+readonly REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+
 readonly TACK_REV=b4c167a6eb887865fa481014c17f9ec394398804
-readonly BARN_REV=53e5f8e1cd43010291d0d4a39cb8f412e69b5b5d
 readonly SOURCEFED_REV=f1c7db7413bd56b965b3d6fcfc9368e4710fc885
+# TACK_REV and SOURCEFED_REV are the other two pins; any bump of any pin goes
+# through the guard PR.
+barn_rev() {
+  local values count
+  values=$(grep -E '^(barn-luau|barn-luau-stall|barn-stall)[[:space:]]*=' "$REPO_ROOT/core/Cargo.toml" \
+    | sed -n 's/.*rev = "\([^"]*\)".*/\1/p' | sort -u)
+  count=$(printf '%s\n' "$values" | awk 'NF { n++ } END { print n + 0 }')
+  if (( count != 1 )) || [[ -z "$values" ]]; then
+    die "barn revs disagree in core/Cargo.toml: $(printf '%s ' "$values")"
+  fi
+  printf '%s' "$values"
+}
+readonly BARN_REV="$(barn_rev)"
+
+cache_key() {
+  local material=" tack $TACK_REV barn $BARN_REV sourcefed $SOURCEFED_REV" path content
+  for path in \
+    "tack/$TACK_REV/rust-toolchain.toml" \
+    "tack/$TACK_REV/Cargo.lock" \
+    "barn/$BARN_REV/rust-toolchain.toml" \
+    "barn/$BARN_REV/Cargo.lock" \
+    "sourcefed/$SOURCEFED_REV/rust/rust-toolchain.toml" \
+    "sourcefed/$SOURCEFED_REV/rust/Cargo.lock" \
+    "sourcefed/$SOURCEFED_REV/package-lock.json"; do
+    content=$(curl -fsSL --max-time 30 "https://raw.githubusercontent.com/wrkhse/$path") \
+      || die "cache-key: could not fetch $path"
+    if [[ -z "$content" ]]; then die "cache-key: empty fetch for $path"; fi
+    material+=$'\n'"$path"$'\n'"$content"
+  done
+  printf 'demo-a1-%s\n' "$(printf '%s' "$material" | git hash-object --stdin)"
+}
+
+if [[ "${1:-}" == "--cache-key" ]]; then
+  cache_key
+  exit 0
+fi
 
 # Deadlines are seconds. Polls tick 0.1s, so none can outlive its deadline.
 readonly CLONE_DEADLINE=240
@@ -24,11 +66,11 @@ readonly ASSERT_DEADLINE=30
 : "${RUNNER_TEMP:?RUNNER_TEMP is required}"
 : "${GITHUB_STEP_SUMMARY:?GITHUB_STEP_SUMMARY is required}"
 
-readonly REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly PLUGIN_DIR="$REPO_ROOT/plugins/chauffeur-triage"
 readonly HARNESS_SRC="$REPO_ROOT/scripts/demo-a-proof.mjs"
 
 readonly PROOF_ROOT="$RUNNER_TEMP/demo-a1"
+readonly CACHE_DIR="$RUNNER_TEMP/demo-a1-cache"
 readonly PEER_DIR="$PROOF_ROOT/peers"
 readonly TACK_DIR="$PEER_DIR/tack"
 readonly BARN_DIR="$PEER_DIR/barn"
@@ -40,7 +82,7 @@ readonly TACK_SOCKET="$TACK_STATE_DIR/tack.sock"
 readonly SOURCEFED_STATE_DIR="$PROOF_ROOT/sf-state"
 readonly LOGS_DIR="$PROOF_ROOT/logs"
 readonly DIST_DIR="$PROOF_ROOT/dist"
-readonly CONSUMER_DIR="$PROOF_ROOT/consumer"
+readonly CONSUMER_DIR="$CACHE_DIR/consumer"
 readonly PACK_DIR="$CONSUMER_DIR/packs"
 readonly DAEMON_LOG="$LOGS_DIR/daemon.log"
 readonly RESULT_FILE="$PROOF_ROOT/result.json"
@@ -59,11 +101,6 @@ shared_ids=""
 
 export TACK_STATE_DIR
 export SOURCEFED_STATE_DIR
-
-die() {
-  printf 'demo-a-proof: %s\n' "$*" >&2
-  exit 1
-}
 
 record_group() {
   PGIDS+=("$1")
@@ -119,7 +156,7 @@ trap 'cleanup 143' TERM
 
 make_layout() {
   rm -rf -- "$PROOF_ROOT"
-  mkdir -p "$TACK_DIR" "$BARN_DIR" "$SOURCEFED_DIR" "$BIN_DIR" "$TACK_STATE_DIR" "$SOURCEFED_STATE_DIR" "$LOGS_DIR" "$DIST_DIR" "$CONSUMER_DIR" "$PACK_DIR"
+  mkdir -p "$CACHE_DIR" "$TACK_DIR" "$BARN_DIR" "$SOURCEFED_DIR" "$BIN_DIR" "$TACK_STATE_DIR" "$SOURCEFED_STATE_DIR" "$LOGS_DIR" "$DIST_DIR" "$CONSUMER_DIR" "$PACK_DIR"
   chmod 0700 "$HOME_DIR"
   : > "$STDIN_LOG"
   : > "$STDERR_LOG"
@@ -154,7 +191,7 @@ build_peer() {
   if [[ -z "$channel" ]]; then die "no channel in $toolchain_file"; fi
 
   run_bounded "$BUILD_DEADLINE" rustup toolchain install "$channel" --profile minimal
-  ( cd "$dir" && run_bounded "$BUILD_DEADLINE" cargo "+$channel" build --locked "$@" )
+  ( cd "$dir" && CARGO_TARGET_DIR="$CACHE_DIR/target-$name" run_bounded "$BUILD_DEADLINE" cargo "+$channel" build --locked "$@" )
   printf 'built %s at %s\n' "$name" "$(git -C "$dir" rev-parse HEAD)"
 }
 
@@ -164,20 +201,20 @@ build_all() {
   build_peer sourcefed "$SOURCEFED_DIR" "$SOURCEFED_DIR/rust/rust-toolchain.toml" --release --manifest-path rust/Cargo.toml --bin sourcefed-core
 
   # barn resolves its helpers beside its own binary; there is no PATH fallback.
-  install -m 0755 "$TACK_DIR/target/debug/tack" "$BIN_DIR/tack"
-  install -m 0755 "$TACK_DIR/target/debug/tack-daemon" "$BIN_DIR/tack-daemon"
-  install -m 0755 "$TACK_DIR/target/debug/tack-hook" "$BIN_DIR/tack-hook"
-  install -m 0755 "$BARN_DIR/target/debug/barn" "$BIN_DIR/barn"
-  install -m 0755 "$BARN_DIR/target/debug/barn-exec" "$BIN_DIR/barn-exec"
-  install -m 0755 "$BARN_DIR/target/debug/barn-luau-stall" "$BIN_DIR/barn-luau-stall"
-  install -m 0755 "$SOURCEFED_DIR/rust/target/release/sourcefed-core" "$REAL_CORE_BIN"
+  install -m 0755 "$CACHE_DIR/target-tack/debug/tack" "$BIN_DIR/tack"
+  install -m 0755 "$CACHE_DIR/target-tack/debug/tack-daemon" "$BIN_DIR/tack-daemon"
+  install -m 0755 "$CACHE_DIR/target-tack/debug/tack-hook" "$BIN_DIR/tack-hook"
+  install -m 0755 "$CACHE_DIR/target-barn/debug/barn" "$BIN_DIR/barn"
+  install -m 0755 "$CACHE_DIR/target-barn/debug/barn-exec" "$BIN_DIR/barn-exec"
+  install -m 0755 "$CACHE_DIR/target-barn/debug/barn-luau-stall" "$BIN_DIR/barn-luau-stall"
+  install -m 0755 "$CACHE_DIR/target-sourcefed/release/sourcefed-core" "$REAL_CORE_BIN"
 }
 
 prepare_consumer() {
   local pkg name version stem tarball
   local deps='{"@modelcontextprotocol/client": "2.4.0"}'
 
-  ( cd "$SOURCEFED_DIR" && run_bounded "$BUILD_DEADLINE" npm ci --no-audit --no-fund )
+  ( cd "$SOURCEFED_DIR" && npm_config_cache="$CACHE_DIR/npm-cache" run_bounded "$BUILD_DEADLINE" npm ci --no-audit --no-fund )
   ( cd "$SOURCEFED_DIR" && run_bounded "$BUILD_DEADLINE" npm run build:public )
 
   for pkg in packages/core packages/sdk packages/daemon packages/mcp packages/cli packages/sourcefed providers/jira providers/github providers/slack providers/yab providers/schedule providers/timer providers/core-follow; do
@@ -192,7 +229,7 @@ prepare_consumer() {
 
   run_bounded "$ASSERT_DEADLINE" jq -n --argjson deps "$deps" '{name: "sourcefed-integration-consumer", version: "0.0.0", private: true, type: "module", dependencies: $deps}' > "$CONSUMER_DIR/package.json"
 
-  ( cd "$CONSUMER_DIR" && run_bounded "$BUILD_DEADLINE" npm install --no-audit --no-fund )
+  ( cd "$CONSUMER_DIR" && npm_config_cache="$CACHE_DIR/npm-cache" run_bounded "$BUILD_DEADLINE" npm install --no-audit --no-fund )
   cp "$SOURCEFED_DIR/scripts/integration/harness.mjs" "$CONSUMER_DIR/harness.mjs"
   cp "$HARNESS_SRC" "$CONSUMER_DIR/demo-a-proof.mjs"
 }
@@ -246,6 +283,7 @@ run_harness() {
   export DEMO_A1_TACK_SOCKET="$TACK_SOCKET"
   export DEMO_A1_SF_STATE="$SOURCEFED_STATE_DIR"
   export DEMO_A1_CORE_WRAPPER="$CORE_WRAPPER"
+  export DEMO_A1_STDERR_LOG="$STDERR_LOG"
   export DEMO_A1_RESULT="$RESULT_FILE"
   export DEMO_A1_SOURCEFED_DIR="$SOURCEFED_DIR"
   export HOME="$HOME_DIR"
