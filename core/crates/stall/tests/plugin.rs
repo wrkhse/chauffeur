@@ -59,23 +59,40 @@ impl Clock for NoClock {
     }
 }
 
+/// A setup failure is never an engine failure, so it cannot pass the judge test.
+#[derive(Debug)]
+enum HookError {
+    Setup(String),
+    Engine(EngineError),
+}
+
 /// Run one hook with no capabilities at all, so any judge call fails.
-/// Setup failures are named panics, never EngineError::Script.
-fn hook(folder: &Folder, payload: Value) -> Result<Outcome, EngineError> {
-    let limits = Limits::new(16 * 1024 * 1024, 500).expect("valid limits");
-    let sandbox = Sandbox::new(
+fn hook(folder: &Folder, payload: Value) -> Result<Outcome, HookError> {
+    let limits = match Limits::new(16 * 1024 * 1024, 500) {
+        Ok(limits) => limits,
+        Err(error) => {
+            return Err(HookError::Setup(format!("invalid limits: {error}")));
+        }
+    };
+    let sandbox = match Sandbox::new(
         folder.path(),
         limits,
         Capabilities::default(),
         Arc::new(NoClock),
-    )?;
+    ) {
+        Ok(sandbox) => sandbox,
+        Err(error) => return Err(HookError::Engine(error)),
+    };
     let invocation = Invocation {
         hook: "eventBefore".to_owned(),
         payload,
         context: json!({}),
     };
 
-    sandbox.hook(&invocation, 500)
+    match sandbox.hook(&invocation, 500) {
+        Ok(outcome) => Ok(outcome),
+        Err(error) => Err(HookError::Engine(error)),
+    }
 }
 
 /// Line 18 of the shipped plugin is the nil judge call; barn loads the
@@ -89,9 +106,17 @@ fn no_judge_error(folder: &Folder) -> String {
 
 #[test]
 fn a_non_comment_event_is_skipped_without_a_judge() -> Result<(), String> {
-    let folder = Folder::new().expect("create the plugin folder");
-    let outcome = hook(&folder, json!({ "kind": "timer", "body": "tick" }))
-        .map_err(|error| format!("a non-comment event needs no judge: {error}"))?;
+    let folder = match Folder::new() {
+        Ok(folder) => folder,
+        Err(error) => return Err(format!("create the plugin folder: {error}")),
+    };
+    let payload = json!({ "kind": "timer", "body": "tick" });
+    let outcome = match hook(&folder, payload) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            return Err(format!("a non-comment event needs no judge: {error:?}"));
+        }
+    };
     let Outcome::Annotate { fields } = outcome else {
         return Err("expected an annotate outcome".to_owned());
     };
@@ -109,7 +134,10 @@ fn a_non_comment_event_is_skipped_without_a_judge() -> Result<(), String> {
 fn a_comment_without_a_judge_is_a_script_error() -> Result<(), String> {
     // sourcefed keeps an event whose hook fails, so the exact error is the
     // proof that a comment is never silently skipped.
-    let folder = Folder::new().expect("create the plugin folder");
+    let folder = match Folder::new() {
+        Ok(folder) => folder,
+        Err(error) => return Err(format!("create the plugin folder: {error}")),
+    };
     let expected = no_judge_error(&folder);
     let payload = json!({
         "kind": "issue.comment",
@@ -118,7 +146,11 @@ fn a_comment_without_a_judge_is_a_script_error() -> Result<(), String> {
     });
 
     match hook(&folder, payload) {
-        Err(EngineError::Script(message)) if message == expected => Ok(()),
+        Err(HookError::Engine(EngineError::Script(message)))
+            if message == expected =>
+        {
+            Ok(())
+        }
         other => Err(format!("expected {expected}, got {other:?}")),
     }
 }
