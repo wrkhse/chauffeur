@@ -110,7 +110,9 @@ fn no_judge_error(folder: &Folder) -> String {
     let plugin = folder.plugin();
     let path = plugin.display();
 
-    format!("runtime error: {path}:18: attempt to call a nil value")
+    format!(
+        "runtime error: [string \"{path}\"]:18: attempt to call a nil value\nstack traceback:\n\t[C]: in ?\n\t[string \"{path}\"]:18: in function 'eventBefore'\n"
+    )
 }
 
 #[test]
