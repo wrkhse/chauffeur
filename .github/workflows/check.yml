@@ -140,6 +140,13 @@ jobs:
       pull-requests: write
       issues: write
     steps:
+      # One checkout with full history: the pinned scripts come from the base
+      # commit, and every review step runs from this tree.
+      # It runs first so the guard script is in the workspace before the guard.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Require successful dependencies
         id: guard
         shell: bash
@@ -183,12 +190,6 @@ jobs:
             exit 1
           fi
 
-      # One checkout with full history: the pinned scripts come from the base
-      # commit, and every review step runs from this tree.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
       # A PR must not supply the scripts that judge it. Unchanged scripts and
       # the prompt come from the base SHA; a base-absent new file comes from
       # HEAD only after a git cat-file check, so a later PR cannot replace a
