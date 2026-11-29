@@ -14,7 +14,7 @@ die() {
 readonly REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 
 readonly TACK_REV=b4c167a6eb887865fa481014c17f9ec394398804
-readonly SOURCEFED_REV=f1c7db7413bd56b965b3d6fcfc9368e4710fc885
+readonly SOURCEFED_REV=448a3f5fb7514dec921ad5edcad4cc1d7bf2d53a
 # TACK_REV and SOURCEFED_REV are the other two pins; any bump of any pin goes
 # through the guard PR.
 barn_rev() {
