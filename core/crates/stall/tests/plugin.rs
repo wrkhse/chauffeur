@@ -1,13 +1,8 @@
 //! Contract tests for the shipped chauffeur-triage plugin without a judge.
 //!
 //! A non-comment event must be annotated as skipped without touching
-//! `ctx.judge`; a comment without that capability must fail as a script
-//! error, which is what makes sourcefed keep the event.
-#![allow(
-    clippy::expect_used,
-    clippy::panic,
-    reason = "the test harness must name the exact setup step it failed"
-)]
+//! the judge callback; a comment without that capability must fail as a
+//! script error, which is what makes sourcefed keep the event.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,16 +21,18 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 struct Folder(PathBuf);
 
 impl Folder {
-    fn new() -> Self {
+    fn new() -> Result<Self, String> {
         let root = std::env::temp_dir().join(format!(
             "chauffeur-triage-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed),
         ));
-        std::fs::create_dir_all(&root).expect("create the plugin folder");
-        std::fs::write(root.join("plugin.luau"), PLUGIN).expect("write the plugin");
+        std::fs::create_dir_all(&root)
+            .map_err(|error| format!("create the plugin folder: {error}"))?;
+        std::fs::write(root.join("plugin.luau"), PLUGIN)
+            .map_err(|error| format!("write the plugin: {error}"))?;
 
-        Self(root)
+        Ok(Self(root))
     }
 
     fn path(&self) -> &Path {
@@ -45,9 +42,7 @@ impl Folder {
 
 impl Drop for Folder {
     fn drop(&mut self) {
-        if !std::thread::panicking() {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -61,15 +56,15 @@ impl Clock for NoClock {
 
 /// Run one hook with no capabilities at all, so any judge call fails.
 fn hook(payload: Value) -> Result<Outcome, EngineError> {
-    let folder = Folder::new();
-    let limits = Limits::new(16 * 1024 * 1024, 500).expect("limits");
+    let folder = Folder::new().map_err(EngineError::Script)?;
+    let limits = Limits::new(16 * 1024 * 1024, 500)
+        .map_err(|error| EngineError::Script(error.to_string()))?;
     let sandbox = Sandbox::new(
         folder.path(),
         limits,
         Capabilities::default(),
         Arc::new(NoClock),
-    )
-    .expect("sandbox");
+    )?;
     let invocation = Invocation {
         hook: "eventBefore".to_owned(),
         payload,
@@ -80,21 +75,24 @@ fn hook(payload: Value) -> Result<Outcome, EngineError> {
 }
 
 #[test]
-fn a_non_comment_event_is_skipped_without_a_judge() {
+fn a_non_comment_event_is_skipped_without_a_judge() -> Result<(), String> {
     let outcome = hook(json!({ "kind": "timer", "body": "tick" }))
-        .expect("a non-comment event needs no judge");
+        .map_err(|error| format!("a non-comment event needs no judge: {error}"))?;
     let Outcome::Annotate { fields } = outcome else {
-        panic!("expected an annotate outcome");
+        return Err("expected an annotate outcome".to_owned());
     };
 
-    assert_eq!(
-        Value::Object(fields),
-        json!({ "chauffeurTriaged": true, "chauffeurOutcome": "skip" }),
-    );
+    let got = Value::Object(fields);
+    let want = json!({ "chauffeurTriaged": true, "chauffeurOutcome": "skip" });
+    if got != want {
+        return Err(format!("unexpected skip outcome: {got}"));
+    }
+
+    Ok(())
 }
 
 #[test]
-fn a_comment_without_a_judge_is_a_script_error() {
+fn a_comment_without_a_judge_is_a_script_error() -> Result<(), String> {
     // sourcefed keeps an event whose hook fails, so the error is the proof
     // that a comment is never silently skipped.
     let payload = json!({
@@ -103,5 +101,8 @@ fn a_comment_without_a_judge_is_a_script_error() {
         "body": "ready",
     });
 
-    assert!(matches!(hook(payload), Err(EngineError::Script(_))));
+    match hook(payload) {
+        Err(EngineError::Script(_)) => Ok(()),
+        other => Err(format!("expected a script error, got {other:?}")),
+    }
 }
