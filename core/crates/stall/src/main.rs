@@ -120,6 +120,11 @@ mod tests {
             "loading the plugin failed: bad plugin"
         );
         assert_eq!(
+            MainError::Manifest(EngineError::Script("bad manifest".into()))
+                .to_string(),
+            "reading the plugin manifest failed: bad manifest"
+        );
+        assert_eq!(
             MainError::Serve(ServeError::Oversize).to_string(),
             "serving frames failed: a request line exceeded MAX_LINE_BYTES"
         );
@@ -148,6 +153,20 @@ mod tests {
                 .expect("a limits failure carries its source")
                 .to_string(),
             "bad limits"
+        );
+        assert_eq!(
+            MainError::Manifest(EngineError::Script("bad manifest".into()))
+                .source()
+                .expect("a manifest failure carries its source")
+                .to_string(),
+            "bad manifest"
+        );
+        assert_eq!(
+            MainError::Sandbox(EngineError::Script("bad plugin".into()))
+                .source()
+                .expect("a sandbox failure carries its source")
+                .to_string(),
+            "bad plugin"
         );
         assert_eq!(
             MainError::Serve(ServeError::Oversize)
