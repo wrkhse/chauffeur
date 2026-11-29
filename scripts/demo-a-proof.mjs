@@ -5,7 +5,7 @@ import { connectDaemonClient } from "@sourcefed/daemon";
 
 const EVENT_TIMEOUT_MS = timeoutFromEnv("DEMO_A1_EVENT_TIMEOUT_MS", 30_000);
 const ACK_TIMEOUT_MS = timeoutFromEnv("DEMO_A1_ACK_TIMEOUT_MS", 10_000);
-const ACK_LOG_TIMEOUT_MS = 10_000;
+const ACK_LOG_TIMEOUT_MS = timeoutFromEnv("DEMO_A1_ACK_LOG_TIMEOUT_MS", 10_000);
 const CLOSE_TIMEOUT_MS = 10_000;
 const POLL_MS = 100;
 
@@ -136,14 +136,25 @@ try {
 
   const ackLogLine = `sourcefed-core: ack ${delivered.event.id}: 1 event(s) removed`;
 
-  await pollUntil(
-    () =>
-      readFileSync(stderrLog, "utf8")
-        .split("\n")
-        .some((line) => line === ackLogLine),
-    ACK_LOG_TIMEOUT_MS,
-    `no exact ack log line in ${stderrLog} within ${ACK_LOG_TIMEOUT_MS}ms: ${ackLogLine}`,
-  );
+  try {
+    await pollUntil(
+      () =>
+        readFileSync(stderrLog, "utf8")
+          .split("\n")
+          .some((line) => line === ackLogLine),
+      ACK_LOG_TIMEOUT_MS,
+      `no exact ack log line in ${stderrLog} within ${ACK_LOG_TIMEOUT_MS}ms: ${ackLogLine}`,
+    );
+  } catch (error) {
+    const tail = readFileSync(stderrLog, "utf8")
+      .split("\n")
+      .slice(-20)
+      .join("\n");
+
+    console.error(`stderr tail (last 20 lines) from ${stderrLog}:\n${tail}`);
+
+    throw error;
+  }
 
   writeResult();
   console.log(`demo-a-proof: delivered and acked ${delivered.event.id}`);

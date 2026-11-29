@@ -18,7 +18,9 @@ readonly SOURCEFED_REV=f1c7db7413bd56b965b3d6fcfc9368e4710fc885
 # TACK_REV and SOURCEFED_REV are the other two pins; any bump of any pin goes
 # through the guard PR.
 barn_rev() {
-  local values count
+  local values count lines
+  lines=$(grep -cE '^(barn-luau|barn-luau-stall|barn-stall)[[:space:]]*=' "$REPO_ROOT/core/Cargo.toml" || true)
+  if (( lines != 3 )); then die "barn crate lines missing in core/Cargo.toml"; fi
   values=$(grep -E '^(barn-luau|barn-luau-stall|barn-stall)[[:space:]]*=' "$REPO_ROOT/core/Cargo.toml" \
     | sed -n 's/.*rev = "\([^"]*\)".*/\1/p' | sort -u)
   count=$(printf '%s\n' "$values" | awk 'NF { n++ } END { print n + 0 }')
@@ -39,7 +41,7 @@ cache_key() {
     "sourcefed/$SOURCEFED_REV/rust/rust-toolchain.toml" \
     "sourcefed/$SOURCEFED_REV/rust/Cargo.lock" \
     "sourcefed/$SOURCEFED_REV/package-lock.json"; do
-    content=$(curl -fsSL --max-time 30 "https://raw.githubusercontent.com/wrkhse/$path") \
+    content=$(curl -fsSL --max-time 30 --retry 3 --retry-all-errors --retry-delay 2 "https://raw.githubusercontent.com/wrkhse/$path") \
       || die "cache-key: could not fetch $path"
     if [[ -z "$content" ]]; then die "cache-key: empty fetch for $path"; fi
     material+=$'\n'"$path"$'\n'"$content"
@@ -230,7 +232,6 @@ prepare_consumer() {
   run_bounded "$ASSERT_DEADLINE" jq -n --argjson deps "$deps" '{name: "sourcefed-integration-consumer", version: "0.0.0", private: true, type: "module", dependencies: $deps}' > "$CONSUMER_DIR/package.json"
 
   ( cd "$CONSUMER_DIR" && npm_config_cache="$CACHE_DIR/npm-cache" run_bounded "$BUILD_DEADLINE" npm install --no-audit --no-fund )
-  cp "$SOURCEFED_DIR/scripts/integration/harness.mjs" "$CONSUMER_DIR/harness.mjs"
   cp "$HARNESS_SRC" "$CONSUMER_DIR/demo-a-proof.mjs"
 }
 
@@ -284,12 +285,13 @@ run_harness() {
   export DEMO_A1_SF_STATE="$SOURCEFED_STATE_DIR"
   export DEMO_A1_CORE_WRAPPER="$CORE_WRAPPER"
   export DEMO_A1_STDERR_LOG="$STDERR_LOG"
+  export DEMO_A1_ACK_LOG_TIMEOUT_MS="$ACK_LOG_DEADLINE"
   export DEMO_A1_RESULT="$RESULT_FILE"
   export DEMO_A1_SOURCEFED_DIR="$SOURCEFED_DIR"
   export HOME="$HOME_DIR"
 
   cd "$CONSUMER_DIR"
-  setsid --wait timeout --kill-after="$TIMEOUT_KILL_AFTER"s "$PROOF_DEADLINE"s node demo-a-proof.mjs &
+  setsid timeout --kill-after="$TIMEOUT_KILL_AFTER"s "$PROOF_DEADLINE"s node demo-a-proof.mjs &
   proof_pid=$!
   record_group "$proof_pid"
 
