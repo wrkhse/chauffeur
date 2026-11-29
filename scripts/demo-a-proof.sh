@@ -177,6 +177,7 @@ prepare_consumer() {
   local deps='{"@modelcontextprotocol/client": "2.4.0"}'
 
   ( cd "$SOURCEFED_DIR" && run_bounded "$BUILD_DEADLINE" npm ci --no-audit --no-fund )
+  ( cd "$SOURCEFED_DIR" && run_bounded "$BUILD_DEADLINE" npm run build:public )
 
   for pkg in packages/core packages/sdk packages/daemon packages/mcp packages/cli packages/sourcefed providers/jira providers/github providers/slack providers/yab providers/schedule providers/timer providers/core-follow; do
     name=$(run_bounded "$ASSERT_DEADLINE" jq -r '.name' "$SOURCEFED_DIR/$pkg/package.json")
