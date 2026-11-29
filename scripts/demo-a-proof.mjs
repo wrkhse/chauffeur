@@ -136,18 +136,14 @@ try {
 
   const ackLogLine = `sourcefed-core: ack ${delivered.event.id}: 1 event(s) removed`;
 
-  try {
-    await pollUntil(
-      () =>
-        readFileSync(stderrLog, "utf8")
-          .split("\n")
-          .some((line) => line === ackLogLine),
-      ACK_LOG_TIMEOUT_MS,
-      `no exact ack log line in ${stderrLog} within ${ACK_LOG_TIMEOUT_MS}ms: ${ackLogLine}`,
-    );
-  } catch (error) {
-    throw new Error(`${error.message}\n${await ackFailureDiagnostics()}`);
-  }
+  await pollUntil(
+    () =>
+      readFileSync(stderrLog, "utf8")
+        .split("\n")
+        .some((line) => line === ackLogLine),
+    ACK_LOG_TIMEOUT_MS,
+    `no exact ack log line in ${stderrLog} within ${ACK_LOG_TIMEOUT_MS}ms: ${ackLogLine}`,
+  );
 
   writeResult();
   console.log(`demo-a-proof: delivered and acked ${delivered.event.id}`);
@@ -190,26 +186,6 @@ function writeResult() {
   };
 
   writeFileSync(resultFile, JSON.stringify(result) + "\n");
-}
-
-/** Diagnostics added only when the child ack line never appears. */
-async function ackFailureDiagnostics() {
-  const tail = readFileSync(stderrLog, "utf8")
-    .split("\n")
-    .slice(-20)
-    .join("\n");
-
-  let logs;
-
-  try {
-    const result = await client.request("monitor.logs", { target });
-
-    logs = String(JSON.stringify(result)).slice(0, 2_000);
-  } catch (error) {
-    logs = `unavailable: ${error.message}`;
-  }
-
-  return `stderr tail (last 20 lines) from ${stderrLog}:\n${tail}\nmonitor.logs (capped at 2000 chars):\n${logs}`;
 }
 
 /** Polls `predicate` every 100ms until it holds or a named deadline expires. */
