@@ -38,12 +38,12 @@ if ! blocked_rows=$(printf '%s\n' "$NEEDS" \
   | jq -r 'to_entries[]
            | select(.value.result != "success")
            | [.key, (.value.result // "")] | @tsv'); then
-  blocked=("needs-results unknown")
+  blocked=("dependency needs-results is unknown")
 else
   blocked=()
   while IFS=$'\t' read -r name result; do
     if [[ -n "$name" ]]; then
-      blocked+=("$name $(word "$result")")
+      blocked+=("dependency $name is $(word "$result")")
     fi
   done <<< "$blocked_rows"
 fi
@@ -55,7 +55,7 @@ if (( ${#blocked[@]} > 0 )); then
       | map(select(.name | startswith("package (") or startswith("pre-commit (")))
       | sort_by(.completed_at // "") | group_by(.name) | map(.[-1])
       | map(select(.conclusion != "success")
-            | "\(.name) \(if .conclusion == "failure" then "red" else .conclusion end)")
+            | "dependency \(.name) is \(if .conclusion == "failure" then "red" else .conclusion end)")
       | join(", ")') || legs=""
     if [[ -n "$legs" ]]; then
       blocked+=("$legs")

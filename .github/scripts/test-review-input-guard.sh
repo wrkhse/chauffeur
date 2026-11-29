@@ -87,8 +87,8 @@ if [ "$rc" -ne 1 ]; then
   printf 'FAIL: red-dependency case exited %s, expected exactly 1\n' "$rc" >&2
   exit 1
 fi
-if ! has_line "$tmp/out" '::error::review blocked: pre-commit red'; then
-  printf 'FAIL: red dependency was not named exactly\n' >&2
+if ! has_line "$tmp/out" '::error::review blocked: dependency pre-commit is red'; then
+  printf 'FAIL: red dependency was not named exactly as dependency pre-commit is red\n' >&2
   exit 1
 fi
 if ! grep -qF 'pr comment' "$tmp/gh.calls"; then
