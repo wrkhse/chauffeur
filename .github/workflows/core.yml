@@ -36,7 +36,7 @@ jobs:
       - name: Demo A proof cache key
         id: demo_a_key
         working-directory: ${{ github.workspace }}
-        run: bash scripts/demo-a-proof.sh --cache-key >> "$GITHUB_OUTPUT"
+        run: echo "key=$(bash scripts/demo-a-proof.sh --cache-key)" >> "$GITHUB_OUTPUT"
       - name: Demo A peer cache
         id: demo_a_cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
