@@ -22,6 +22,7 @@ concurrency:
 jobs:
   core-rust:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: core
@@ -29,6 +30,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Demo A proof cache key
+        id: demo_a_key
+        working-directory: ${{ github.workspace }}
+        run: echo "key=$(bash scripts/demo-a-proof.sh --cache-key)" >> "$GITHUB_OUTPUT"
+      - name: Demo A peer cache
+        id: demo_a_cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/demo-a1-cache
+          key: ${{ steps.demo_a_key.outputs.key }}
       - name: Rust toolchain
         run: |
           set -euo pipefail
@@ -106,6 +120,9 @@ jobs:
       - name: Frame guard survives terminal wraps
         working-directory: ${{ github.workspace }}
         run: bash .github/scripts/test-frame-guard.sh
+      - name: Demo A piece 1 joint proof
+        working-directory: ${{ github.workspace }}
+        run: timeout --kill-after=30s 900s bash scripts/demo-a-proof.sh
 
   core-mutants-shard:
     runs-on: ubuntu-latest
