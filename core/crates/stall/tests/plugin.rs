@@ -128,6 +128,20 @@ fn hook_with_judge(
     run_hook(folder, payload, capabilities)
 }
 
+/// A judge that returns the supplied judgment value verbatim.
+fn hook_with_judgment(
+    folder: &Folder,
+    payload: Value,
+    judgment: Value,
+) -> Result<Outcome, HookError> {
+    let mut capabilities = Capabilities::default();
+    capabilities.insert("judge", move |_input: Value| -> Result<Value, String> {
+        Ok(judgment)
+    });
+
+    run_hook(folder, payload, capabilities)
+}
+
 /// Line 18 of the shipped plugin is the nil judge call; barn reports it
 /// under a string chunk name containing the plugin's absolute path.
 fn no_judge_error(folder: &Folder) -> String {
@@ -178,6 +192,9 @@ fn a_comment_without_a_judge_is_a_script_error() -> Result<(), String> {
 
     match hook(&folder, payload) {
         Err(HookError::Engine(EngineError::Script(message))) => {
+            // The traceback is mlua's formatting, which changes with a dependency
+            // bump without any behaviour change; the error variant plus the exact
+            // message line is the contract.
             let (first, _) = message.split_once('\n').ok_or_else(|| {
                 format!("expected a message and traceback, got {message}")
             })?;
@@ -262,4 +279,28 @@ fn a_denied_comment_is_dropped() -> Result<(), String> {
         Ok(Outcome::Drop) => Ok(()),
         other => Err(format!("expected a drop outcome, got {other:?}")),
     }
+}
+
+#[test]
+fn a_malformed_judgment_is_annotated_as_ask() -> Result<(), String> {
+    let folder = new_folder()?;
+    let want = json!({ "chauffeurTriaged": "true", "chauffeurOutcome": "ask" });
+
+    for judgment in [json!(null), json!(7)] {
+        let payload =
+            json!({ "kind": "issue.comment", "author": "alice", "body": "ready" });
+        let outcome = match hook_with_judgment(&folder, payload, judgment) {
+            Ok(outcome) => outcome,
+            Err(error) => return Err(format!("hook failed: {error}")),
+        };
+        let Outcome::Annotate { fields } = outcome else {
+            return Err("expected an annotate outcome".to_owned());
+        };
+        let got = Value::Object(fields);
+        if got != want {
+            return Err(format!("unexpected annotation fields: {got}"));
+        }
+    }
+
+    Ok(())
 }

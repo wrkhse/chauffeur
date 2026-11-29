@@ -17,7 +17,7 @@ return {
 
     local judgment = ctx.judge(event)
     local outcome = 'ask'
-    if type(judgment.verdict) == 'table' and judgment.verdict.outcome then
+    if type(judgment) == 'table' and type(judgment.verdict) == 'table' and judgment.verdict.outcome then
       outcome = judgment.verdict.outcome
     end
     if outcome == 'deny' then return ctx.drop() end
