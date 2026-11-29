@@ -10,7 +10,7 @@ return {
   eventBefore = function(event, ctx)
     if event.kind ~= 'issue.comment' then
       return ctx.annotate({
-        chauffeurTriaged = true,
+        chauffeurTriaged = 'true',
         chauffeurOutcome = 'skip',
       })
     end
@@ -22,7 +22,7 @@ return {
     end
     if outcome == 'deny' then return ctx.drop() end
     return ctx.annotate({
-      chauffeurTriaged = true,
+      chauffeurTriaged = 'true',
       chauffeurOutcome = outcome,
     })
   end,

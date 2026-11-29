@@ -1,8 +1,9 @@
-//! Contract tests for the shipped chauffeur-triage plugin without a judge.
+//! Contract tests for the shipped chauffeur-triage plugin.
 //!
-//! A non-comment event must be annotated as skipped without touching the
-//! judge callback; a comment without that capability must fail as a script
-//! error, which is what makes sourcefed keep the event.
+//! A comment is judged; every other kind is skipped without touching the
+//! judge callback. A comment with no judge fails as a script error, which is
+//! what makes sourcefed keep the event. All annotations are flat strings
+//! within sourcefed P5's key and value bounds.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,6 +12,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use barn_luau::api::{Invocation, Outcome};
 use barn_luau::{Capabilities, Clock, EngineError, Limits, Sandbox};
 use serde_json::{Value, json};
+
+/// sourcefed P5 eventBefore annotation limits, in bytes.
+const MAX_KEY_BYTES: usize = 64;
+const MAX_VALUE_BYTES: usize = 512;
 
 /// The plugin under test, read from the repository at compile time.
 const PLUGIN: &str =
@@ -75,23 +80,23 @@ impl std::fmt::Display for HookError {
     }
 }
 
-/// Run one hook with no capabilities at all, so any judge call fails.
-fn hook(folder: &Folder, payload: Value) -> Result<Outcome, HookError> {
+/// Run one hook with the supplied host capabilities.
+fn run_hook(
+    folder: &Folder,
+    payload: Value,
+    capabilities: Capabilities,
+) -> Result<Outcome, HookError> {
     let limits = match Limits::new(16 * 1024 * 1024, 500) {
         Ok(limits) => limits,
         Err(error) => {
             return Err(HookError::Setup(format!("invalid limits: {error}")));
         }
     };
-    let sandbox = match Sandbox::new(
-        folder.path(),
-        limits,
-        Capabilities::default(),
-        Arc::new(NoClock),
-    ) {
-        Ok(sandbox) => sandbox,
-        Err(error) => return Err(HookError::Engine(error)),
-    };
+    let sandbox =
+        match Sandbox::new(folder.path(), limits, capabilities, Arc::new(NoClock)) {
+            Ok(sandbox) => sandbox,
+            Err(error) => return Err(HookError::Engine(error)),
+        };
     let invocation = Invocation {
         hook: "eventBefore".to_owned(),
         payload,
@@ -104,23 +109,37 @@ fn hook(folder: &Folder, payload: Value) -> Result<Outcome, HookError> {
     }
 }
 
-/// Line 18 of the shipped plugin is the nil judge call; barn loads the
-/// plugin under a string chunk name that includes its absolute path.
+/// No capabilities at all, so any judge call fails.
+fn hook(folder: &Folder, payload: Value) -> Result<Outcome, HookError> {
+    run_hook(folder, payload, Capabilities::default())
+}
+
+/// A judge that answers every comment with allow.
+fn hook_with_judge(folder: &Folder, payload: Value) -> Result<Outcome, HookError> {
+    let mut capabilities = Capabilities::default();
+    capabilities.insert("judge", |_input: Value| -> Result<Value, String> {
+        Ok(json!({ "verdict": { "outcome": "allow" } }))
+    });
+
+    run_hook(folder, payload, capabilities)
+}
+
+/// Line 18 of the shipped plugin is the nil judge call; barn reports it
+/// under a string chunk name containing the plugin's absolute path.
 fn no_judge_error(folder: &Folder) -> String {
     let plugin = folder.plugin();
     let path = plugin.display();
 
-    format!(
-        "runtime error: [string \"{path}\"]:18: attempt to call a nil value\nstack traceback:\n\t[C]: in ?\n\t[string \"{path}\"]:18: in function 'eventBefore'\n"
-    )
+    format!("runtime error: [string \"{path}\"]:18: attempt to call a nil value")
+}
+
+fn new_folder() -> Result<Folder, String> {
+    Folder::new().map_err(|error| format!("create the plugin folder: {error}"))
 }
 
 #[test]
 fn a_non_comment_event_is_skipped_without_a_judge() -> Result<(), String> {
-    let folder = match Folder::new() {
-        Ok(folder) => folder,
-        Err(error) => return Err(format!("create the plugin folder: {error}")),
-    };
+    let folder = new_folder()?;
     let payload = json!({ "kind": "timer", "body": "tick" });
     let outcome = match hook(&folder, payload) {
         Ok(outcome) => outcome,
@@ -133,7 +152,7 @@ fn a_non_comment_event_is_skipped_without_a_judge() -> Result<(), String> {
     };
 
     let got = Value::Object(fields);
-    let want = json!({ "chauffeurTriaged": true, "chauffeurOutcome": "skip" });
+    let want = json!({ "chauffeurTriaged": "true", "chauffeurOutcome": "skip" });
     if got != want {
         return Err(format!("unexpected skip outcome: {got}"));
     }
@@ -143,12 +162,9 @@ fn a_non_comment_event_is_skipped_without_a_judge() -> Result<(), String> {
 
 #[test]
 fn a_comment_without_a_judge_is_a_script_error() -> Result<(), String> {
-    // sourcefed keeps an event whose hook fails, so the exact error is the
-    // proof that a comment is never silently skipped.
-    let folder = match Folder::new() {
-        Ok(folder) => folder,
-        Err(error) => return Err(format!("create the plugin folder: {error}")),
-    };
+    // sourcefed keeps an event whose hook fails; only the Lua error message
+    // is pinned, not mlua's traceback formatting.
+    let folder = new_folder()?;
     let expected = no_judge_error(&folder);
     let payload = json!({
         "kind": "issue.comment",
@@ -157,11 +173,67 @@ fn a_comment_without_a_judge_is_a_script_error() -> Result<(), String> {
     });
 
     match hook(&folder, payload) {
-        Err(HookError::Engine(EngineError::Script(message)))
-            if message == expected =>
-        {
+        Err(HookError::Engine(EngineError::Script(message))) => {
+            let (first, _) = message.split_once('\n').ok_or_else(|| {
+                format!("expected a message and traceback, got {message}")
+            })?;
+
+            if first != expected {
+                return Err(format!("expected {expected}, got {first}"));
+            }
+
             Ok(())
         }
-        other => Err(format!("expected {expected}, got {other:?}")),
+        other => Err(format!("expected an exact script error, got {other:?}")),
     }
+}
+
+#[test]
+fn annotations_are_flat_strings_within_p5_bounds() -> Result<(), String> {
+    let folder = new_folder()?;
+    let cases = [
+        (
+            json!({ "kind": "timer", "body": "tick" }),
+            json!({ "chauffeurTriaged": "true", "chauffeurOutcome": "skip" }),
+        ),
+        (
+            json!({ "kind": "issue.comment", "author": "alice", "body": "ready" }),
+            json!({ "chauffeurTriaged": "true", "chauffeurOutcome": "allow" }),
+        ),
+    ];
+
+    for (payload, want) in cases {
+        let outcome = match hook_with_judge(&folder, payload) {
+            Ok(outcome) => outcome,
+            Err(error) => return Err(format!("hook failed: {error}")),
+        };
+        let Outcome::Annotate { fields } = outcome else {
+            return Err("expected an annotate outcome".to_owned());
+        };
+        let got = Value::Object(fields);
+        if got != want {
+            return Err(format!("unexpected annotation fields: {got}"));
+        }
+
+        let Value::Object(fields) = &got else {
+            return Err("expected an annotation object".to_owned());
+        };
+        for (key, value) in fields {
+            if key.len() > MAX_KEY_BYTES {
+                return Err(format!(
+                    "annotation key exceeds {MAX_KEY_BYTES} bytes: {key}"
+                ));
+            }
+            let Some(text) = value.as_str() else {
+                return Err(format!("annotation {key} is not a string: {value}"));
+            };
+            if text.len() > MAX_VALUE_BYTES {
+                return Err(format!(
+                    "annotation {key} exceeds {MAX_VALUE_BYTES} bytes"
+                ));
+            }
+        }
+    }
+
+    Ok(())
 }
