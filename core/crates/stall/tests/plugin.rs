@@ -18,8 +18,7 @@ const MAX_KEY_BYTES: usize = 64;
 const MAX_VALUE_BYTES: usize = 512;
 
 /// The plugin under test, read from the repository at compile time.
-const PLUGIN: &str =
-    include_str!("../../../../plugins/chauffeur-triage/plugin.luau");
+const PLUGIN: &str = include_str!("../../../plugins/chauffeur-triage/plugin.luau");
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
