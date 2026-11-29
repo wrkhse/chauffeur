@@ -7,14 +7,15 @@
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
 const MANIFEST: &str = r#"{"name":"chauffeur-triage-framed","needs":[],"tools":[]}"#;
-const EXPECTED_VERDICT: &str = "{\"type\":\"hook\",\"id\":1,\"outcome\":{\"annotate\":{\"fields\":{\"chauffeurOutcome\":\"allow\",\"chauffeurTriaged\":true}}}}}\n";
+const EXPECTED_VERDICT: &str = "{\"type\":\"hook\",\"id\":1,\"outcome\":{\"annotate\":{\"fields\":{\"chauffeurOutcome\":\"allow\",\"chauffeurTriaged\":true}}}}\n";
 
 const PLUGIN: &str = r#"
 return {
@@ -68,9 +69,7 @@ impl PluginFolder {
 
 impl Drop for PluginFolder {
     fn drop(&mut self) {
-        if !std::thread::panicking() {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -80,33 +79,21 @@ struct Stall(Child);
 impl Drop for Stall {
     fn drop(&mut self) {
         let _ = self.0.kill();
-        let started = Instant::now();
-
-        while started.elapsed() <= Duration::from_secs(5) {
-            match self.0.try_wait() {
-                Ok(Some(_)) | Err(_) => return,
-                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-            }
-        }
+        let _ = self.0.wait();
     }
 }
 
-/// Accept with a deadline so a missing handshake fails with a name.
-fn accept_with_deadline(listener: &UnixListener) -> Result<UnixStream, String> {
-    let started = Instant::now();
+/// Accept on a blocking thread so the wait has one deadline, not a poll loop.
+fn accept_with_deadline(listener: UnixListener) -> Result<UnixStream, String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(listener.accept());
+    });
 
-    loop {
-        match listener.accept() {
-            Ok((stream, _)) => return Ok(stream),
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                if started.elapsed() > Duration::from_secs(10) {
-                    return Err("the stall did not connect".to_owned());
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(error) => return Err(format!("accept failed: {error}")),
-        }
-    }
+    rx.recv_timeout(Duration::from_secs(10))
+        .map_err(|error| format!("the stall did not connect: {error}"))?
+        .map_err(|error| format!("accept failed: {error}"))
+        .map(|(stream, _)| stream)
 }
 
 fn read_line(reader: &mut BufReader<UnixStream>) -> Result<String, String> {
@@ -118,26 +105,11 @@ fn read_line(reader: &mut BufReader<UnixStream>) -> Result<String, String> {
     Ok(line)
 }
 
-/// Find the binary from any target layout, including nextest's build dirs.
-fn binary_path() -> Result<PathBuf, String> {
-    let test_binary = std::env::current_exe()
-        .map_err(|error| format!("the test executable: {error}"))?;
-
-    for directory in test_binary.ancestors().skip(1) {
-        let candidate = directory.join("chauffeur-stall");
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-    }
-
-    Err("could not find the chauffeur-stall binary".to_owned())
-}
-
-/// Spawn the shipped binary with the fake barn's socket and token.
+/// Spawn the shipped binary with only the variables barn passes to it.
 fn spawn_stall(folder: &PluginFolder) -> Result<Stall, String> {
-    let binary = binary_path()?;
-    let child = Command::new(binary)
+    let child = Command::new(env!("CARGO_BIN_EXE_chauffeur-stall"))
         .arg(folder.path())
+        .env_clear()
         .env("BARN_SOCKET", folder.socket())
         .env("BARN_TOKEN", "test-token")
         .stdout(Stdio::null())
@@ -148,30 +120,20 @@ fn spawn_stall(folder: &PluginFolder) -> Result<Stall, String> {
     Ok(Stall(child))
 }
 
-/// Check the real `stall.start` request the binary wrote.
+/// Check the whole `stall.start` request against barn's fixed contract.
 fn check_handshake(reader: &mut BufReader<UnixStream>) -> Result<(), String> {
     let line = read_line(reader)?;
     let start: Value = serde_json::from_str(&line)
         .map_err(|error| format!("parse stall.start: {error}"))?;
+    let expected = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "stall.start",
+        "params": { "protocol": 1, "token": "test-token" },
+    });
 
-    if start.get("jsonrpc") != Some(&json!("2.0")) {
-        return Err(format!("unexpected jsonrpc: {start}"));
-    }
-    if start.get("method") != Some(&json!("stall.start")) {
-        return Err(format!("unexpected method: {start}"));
-    }
-    if start.get("id") != Some(&json!(1)) {
-        return Err(format!("unexpected id: {start}"));
-    }
-
-    let params = start
-        .get("params")
-        .ok_or_else(|| format!("missing handshake params: {start}"))?;
-    if params.get("protocol") != Some(&json!(1)) {
-        return Err(format!("unexpected protocol: {params}"));
-    }
-    if params.get("token") != Some(&json!("test-token")) {
-        return Err(format!("unexpected token: {params}"));
+    if start != expected {
+        return Err(format!("unexpected stall.start: {start}"));
     }
 
     Ok(())
@@ -215,22 +177,17 @@ fn write_pipelined(
         .map_err(|error| format!("write the reply and hook frame together: {error}"))
 }
 
-/// Wait for the binary to exit after the fake host closes its socket.
-fn wait_for_stall(stall: &mut Stall) -> Result<std::process::ExitStatus, String> {
-    let started = Instant::now();
+/// Wait on a blocking thread so the child is reaped under one deadline.
+fn wait_for_stall(stall: Stall) -> Result<ExitStatus, String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut stall = stall;
+        let _ = tx.send(stall.0.wait());
+    });
 
-    loop {
-        match stall.0.try_wait() {
-            Ok(Some(status)) => return Ok(status),
-            Ok(None) if started.elapsed() > Duration::from_secs(10) => {
-                return Err(
-                    "the stall did not exit after the host closed".to_owned()
-                );
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-            Err(error) => return Err(format!("wait for the stall: {error}")),
-        }
-    }
+    rx.recv_timeout(Duration::from_secs(10))
+        .map_err(|error| format!("the stall did not exit: {error}"))?
+        .map_err(|error| format!("wait for the stall: {error}"))
 }
 
 #[test]
@@ -239,12 +196,9 @@ fn binary_handshake_and_pipelined_hook_are_served() -> Result<(), String> {
     let socket = folder.socket();
     let listener = UnixListener::bind(&socket)
         .map_err(|error| format!("bind a fake barn socket: {error}"))?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|error| format!("make accept bounded: {error}"))?;
-    let mut stall = spawn_stall(&folder)?;
+    let stall = spawn_stall(&folder)?;
 
-    let stream = accept_with_deadline(&listener)?;
+    let stream = accept_with_deadline(listener)?;
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .map_err(|error| format!("bound each read: {error}"))?;
@@ -266,7 +220,7 @@ fn binary_handshake_and_pipelined_hook_are_served() -> Result<(), String> {
     }
 
     drop(reader);
-    let status = wait_for_stall(&mut stall)?;
+    let status = wait_for_stall(stall)?;
     if !status.success() {
         return Err(format!("the stall exited with {status}"));
     }
