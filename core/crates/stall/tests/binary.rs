@@ -91,7 +91,7 @@ impl Drop for Stall {
 }
 
 /// Accept with a bounded poll; a blocking helper thread could outlive a timeout.
-fn accept_with_deadline(listener: UnixListener) -> Result<UnixStream, String> {
+fn accept_with_deadline(listener: &UnixListener) -> Result<UnixStream, String> {
     listener
         .set_nonblocking(true)
         .map_err(|error| format!("make accept bounded: {error}"))?;
@@ -216,7 +216,7 @@ fn binary_handshake_and_pipelined_hook_are_served() -> Result<(), String> {
         .map_err(|error| format!("bind a fake barn socket: {error}"))?;
     let stall = spawn_stall(&folder)?;
 
-    let stream = accept_with_deadline(listener)?;
+    let stream = accept_with_deadline(&listener)?;
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .map_err(|error| format!("bound each read: {error}"))?;
