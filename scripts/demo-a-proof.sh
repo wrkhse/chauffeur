@@ -250,7 +250,6 @@ run_harness() {
   export DEMO_A1_RESULT="$RESULT_FILE"
   export DEMO_A1_SOURCEFED_DIR="$SOURCEFED_DIR"
   export HOME="$HOME_DIR"
-  export SOURCEFED_STATE_DIR="$SOURCEFED_STATE_DIR"
 
   cd "$CONSUMER_DIR"
   setsid --wait timeout --kill-after="$TIMEOUT_KILL_AFTER"s "$PROOF_DEADLINE"s node demo-a-proof.mjs &
