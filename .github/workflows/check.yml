@@ -96,6 +96,9 @@ jobs:
   # guard-checked from HEAD. The YAML is editable by a same-repo PR. The
   # manager's merge guard diff-checks every PR touching review workflows,
   # .github/scripts, the prompt or required checks (owner decision, 11-28).
+  # The guard is fail-closed: a dependency cancelled on the same SHA leaves
+  # this required context red until the replacement run's review supersedes it.
+  # Recovery is to re-run the whole Check workflow.
   review:
     needs: [rust, package, pre-commit]
     # Pull requests from forks get no secrets, so they cannot be reviewed here.
@@ -128,40 +131,41 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          NEEDS_RUST: ${{ needs.rust.result }}
-          NEEDS_PACKAGE: ${{ needs.package.result }}
-          NEEDS_PRE_COMMIT: ${{ needs.pre-commit.result }}
+          NEEDS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
 
           word() {
             case "$1" in
               failure) printf 'red' ;;
+              "") printf 'unknown' ;;
               *) printf '%s' "$1" ;;
             esac
           }
 
-          add_blocked() {
-            blocked+=("$1 $(word "$2")")
-          }
+          # Read every need from the matrix, so a future need cannot escape the guard.
+          if ! blocked_rows=$(printf '%s\n' "$NEEDS" \
+            | jq -r 'to_entries[]
+                     | select(.value.result != "success")
+                     | [.key, (.value.result // "")] | @tsv'); then
+            blocked=("needs-results unknown")
+          else
+            blocked=()
+            while IFS=$'\t' read -r name result; do
+              if [[ -n "$name" ]]; then
+                blocked+=("$name $(word "$result")")
+              fi
+            done <<< "$blocked_rows"
+          fi
 
-          blocked=()
-          if [[ "$NEEDS_RUST" != success ]]; then
-            add_blocked rust "$NEEDS_RUST"
-          fi
-          if [[ "$NEEDS_PACKAGE" != success ]]; then
-            add_blocked package "$NEEDS_PACKAGE"
-          fi
-          if [[ "$NEEDS_PRE_COMMIT" != success ]]; then
-            add_blocked pre-commit "$NEEDS_PRE_COMMIT"
-          fi
           if (( ${#blocked[@]} == 0 )); then
             exit 0
           fi
 
           # Name the exact matrix legs that are not green, when check-runs are
-          # readable. Example: review blocked: pre-commit (macos-latest) red.
+          # readable. APPEND, never reset: a partial legs read must not drop a name.
           if runs=$(gh api --paginate "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100"); then
             legs=$(printf '%s\n' "$runs" | jq -s -r '
               [.[].check_runs[]]
@@ -169,17 +173,15 @@ jobs:
               | sort_by(.completed_at // "") | group_by(.name) | map(.[-1])
               | map(select(.conclusion != "success")
                     | "\(.name) \(if .conclusion == "failure" then "red" else .conclusion end)")
-              | join(", ")')
+              | join(", ")') || legs=""
             if [[ -n "$legs" ]]; then
-              blocked=()
-              if [[ "$NEEDS_RUST" != success ]]; then
-                add_blocked rust "$NEEDS_RUST"
-              fi
               blocked+=("$legs")
             fi
           fi
 
-          echo "::error::review blocked: $(IFS=', '; printf '%s' "${blocked[*]}")"
+          message=$(IFS=', '; printf '%s' "${blocked[*]}")
+          echo "::error::review blocked: $message"
+          gh pr comment "$PR" -R "$REPO" --body "review blocked: $message. The required review context is failed by name; no model call was made. Re-run the Check workflow after the dependency is green."
           exit 1
 
       # One read of the head's check-runs, no polling. A core gate that is
