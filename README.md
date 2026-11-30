@@ -12,6 +12,19 @@ Each decision is a quick yes/no judgment. The default judge,
 [Jev](https://typesafe.ai), is a small fast model, so it adds about a third of
 a second, not another agent turn.
 
+## Status
+
+V1 on `main`; a separate mature V2 line lives on `v2` (c03bad18), which carries
+the five `v1.0.0-rc` releases through rc.5; the hub pulls chauffeur docs from
+`v2`; no cutover. This README describes the V1 daemon, plugin and skills. The
+unused `.atelier/config.toml` stub was deleted in PR #111 (d5a305e8).
+
+The settled design follows the family's core / extensions / connections split
+in [PHILOSOPHY.md](https://github.com/wrkhse/workhorse/blob/main/PHILOSOPHY.md):
+the judgment engine is the core; rules, rulebooks, judges and plugins are the
+extensions; tack harness adapters, the CLI, `ask_chauffeur` and sourcefed SDK
+hooks are the connections.
+
 ## What it does for you
 
 ### The right skill, without the token bill
@@ -165,10 +178,10 @@ for at most 5 minutes, summarizing from 8k tokens), driven and recorded with
 [termctrl](https://github.com/anomalyco/terminal-control); the idle stretches
 play at 80x. Measured in it, and in a second session with warming off:
 
-| Moment | What Chauffeur did | What the provider billed |
-|---|---|---|
-| Prompt 2, 6½ min after the last reply | One keep-alive at 4 min, so no summary | 7,625 tokens read from cache, 148 written |
-| The same prompt with warming off | Nothing | 4,940 read, 2,816 written: the conversation was re-sent |
+| Moment                                     | What Chauffeur did                                     | What the provider billed                                          |
+| ------------------------------------------ | ------------------------------------------------------ | ----------------------------------------------------------------- |
+| Prompt 2, 6½ min after the last reply      | One keep-alive at 4 min, so no summary                 | 7,625 tokens read from cache, 148 written                         |
+| The same prompt with warming off           | Nothing                                                | 4,940 read, 2,816 written: the conversation was re-sent           |
 | Prompt 3, 5½ min after the last keep-alive | GPT-6 Luna summarized in 5 s; the prompt ran on Sonnet | 0 read, 8,057 written: the cache had expired, as Chauffeur judged |
 
 Leave OpenCode's own `warming` setting off, or sessions are warmed twice.
@@ -269,17 +282,17 @@ chauffeur audit --follow --brief  # new decisions as they happen, one short line
 
 ## Configure
 
-| Variable | Default |
-|---|---|
-| `TYPESAFE_API_KEY` | required |
-| `CHAUFFEUR_IDLE_STEERING` | `false`; `true` lets turn-end rules and rulebooks resume the agent |
-| `CHAUFFEUR_CONFIG_DIR` | `~/.config/chauffeur`; per-capability overrides as JSON, and your own `rules/` |
-| `CHAUFFEUR_SKILLS_DIR` | `~/.config/chauffeur/skills` (a link to `skills/`) |
-| `CHAUFFEUR_STATE_DIR` | `~/.local/state/chauffeur` (session memory, audit log) |
-| `CHAUFFEUR_DAEMON_URL` | `http://127.0.0.1:18790` |
-| `CHAUFFEUR_SOURCEFED` | on; `off` leaves sourcefed alone |
-| `CHAUFFEUR_RANKING` | `bm25`; how skills are ranked so each prompt judges the closest few: `bm25` (shared words, in the daemon), `embeddings`, or `off` |
-| `CHAUFFEUR_EMBEDDINGS` | `http://127.0.0.1:18791`; the loopback embedding service `CHAUFFEUR_RANKING=embeddings` uses; skill vectors are kept in `CHAUFFEUR_STATE_DIR/skill-vectors.json` across restarts |
+| Variable                  | Default                                                                                                                                                                          |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TYPESAFE_API_KEY`        | required                                                                                                                                                                         |
+| `CHAUFFEUR_IDLE_STEERING` | `false`; `true` lets turn-end rules and rulebooks resume the agent                                                                                                               |
+| `CHAUFFEUR_CONFIG_DIR`    | `~/.config/chauffeur`; per-capability overrides as JSON, and your own `rules/`                                                                                                   |
+| `CHAUFFEUR_SKILLS_DIR`    | `~/.config/chauffeur/skills` (a link to `skills/`)                                                                                                                               |
+| `CHAUFFEUR_STATE_DIR`     | `~/.local/state/chauffeur` (session memory, audit log)                                                                                                                           |
+| `CHAUFFEUR_DAEMON_URL`    | `http://127.0.0.1:18790`                                                                                                                                                         |
+| `CHAUFFEUR_SOURCEFED`     | on; `off` leaves sourcefed alone                                                                                                                                                 |
+| `CHAUFFEUR_RANKING`       | `bm25`; how skills are ranked so each prompt judges the closest few: `bm25` (shared words, in the daemon), `embeddings`, or `off`                                                |
+| `CHAUFFEUR_EMBEDDINGS`    | `http://127.0.0.1:18791`; the loopback embedding service `CHAUFFEUR_RANKING=embeddings` uses; skill vectors are kept in `CHAUFFEUR_STATE_DIR/skill-vectors.json` across restarts |
 
 Rules, rulebooks, and permission contracts are strict JSON in [`skills/`](skills):
 
@@ -298,7 +311,11 @@ To reword one, name only that text in your file of the same name:
 
 ```json
 // ~/.config/chauffeur/hosts/opencode.json
-{ "ask_chauffeur": { "nothing_found": "Nothing extra for that: use the tools you have." } }
+{
+  "ask_chauffeur": {
+    "nothing_found": "Nothing extra for that: use the tools you have."
+  }
+}
 ```
 
 Edits apply without a restart:
