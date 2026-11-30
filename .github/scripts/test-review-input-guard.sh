@@ -155,6 +155,45 @@ if ! awk '
 fi
 printf 'ok: trusted scripts pinned before guard\n'
 
+# The guard step must carry id: guard: every gated step reads
+# steps.guard.outputs.allowed, so a renamed id silently skips all gates.
+guard_id_check() {
+  local block=$1
+  local found
+  found=$(awk '
+    index($0, "- name: Require successful dependencies") { in_guard = 1; next }
+    in_guard && /^      - / { exit }
+    in_guard && /^        id: guard$/ { found = 1 }
+    END { print found ? "guard" : "" }
+  ' "$block")
+  if [ "$found" != guard ]; then
+    printf 'FAIL: guard step is missing id: guard\n' >&2
+    return 1
+  fi
+  printf 'ok: guard step has id: guard\n'
+}
+
+guard_id_check "$block" || exit 1
+
+# Named negative: the same check must fail when the guard step loses its id.
+no_id_block="$tmp/review-block-no-id.yml"
+awk '
+  index($0, "- name: Require successful dependencies") { in_guard = 1; print; next }
+  in_guard && /^        id: guard$/ { next }
+  in_guard && /^      - / { in_guard = 0 }
+  { print }
+' "$block" > "$no_id_block"
+no_id_out="$tmp/no-id.out"
+if guard_id_check "$no_id_block" > "$no_id_out" 2>&1; then
+  printf 'FAIL: guard-id assertion passed on a block without id: guard\n' >&2
+  exit 1
+fi
+if ! grep -Fxq 'FAIL: guard step is missing id: guard' "$no_id_out"; then
+  printf 'FAIL: guard-id negative did not name the missing id\n' >&2
+  exit 1
+fi
+printf 'ok: guard-id assertion fails by name when id: guard is removed\n'
+
 # The guard itself must come from the base, never from the PR under review.
 if ! grep -qF '            .github/scripts/guard-review-inputs.sh \' "$block"; then
   printf 'FAIL: guard script is not in the base-script pin allowlist\n' >&2
