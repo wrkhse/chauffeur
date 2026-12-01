@@ -121,7 +121,7 @@ jobs:
     timeout-minutes: 30
     env:
       PRIMARY_MODEL: opencode-go/deepseek-v4.1-flash
-      REVIEW_FALLBACK_MODEL: opencode-go/deepseek-v4.1-flash
+      REVIEW_FALLBACK_MODEL: opencode-go/beam-free
       REVIEW_TIMEOUT_SEC: 420
       # Nobody answers prompts in CI, so nothing may ask. The reviewer only
       # reads files in the checkout: no shell, no edits, no web.
