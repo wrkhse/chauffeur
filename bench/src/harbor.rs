@@ -488,6 +488,8 @@ mod tests {
             task: "t".into(),
             reward,
             exception: exception.map(str::to_string),
+            usage: Usage::default(),
+            agent_seconds: None,
         }]
     }
 

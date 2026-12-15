@@ -16,32 +16,32 @@ const RESAMPLES: usize = 10_000;
 /// The bootstrap's fixed seed, so a report rebuilds the same.
 const SEED: u64 = 0x00C0_FFEE;
 
-/// Per-trial prices in US dollars per million tokens, for trials whose agent
-/// reported tokens but no cost.
+/// Prices in US dollars per million tokens, for trials whose agent reported
+/// tokens but no cost. A price not given is unknown, not free.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Prices {
-    pub input: f64,
-    pub cache: f64,
-    pub output: f64,
+    pub input: Option<f64>,
+    pub cache: Option<f64>,
+    pub output: Option<f64>,
 }
 
 impl Prices {
     /// The trial's cost: the agent's own figure, else its tokens at these
-    /// prices; none when neither is known.
+    /// prices; none when the agent reported neither, or a price its tokens
+    /// need is missing (cache reads need a cache price only when there are
+    /// some).
     #[must_use]
     pub fn cost(&self, usage: &Usage) -> Option<f64> {
         if let Some(cost) = usage.cost_usd {
             return Some(cost);
         }
-        if *self == Self::default() {
-            return None;
-        }
         let input = to_f64(usage.input_tokens?);
-        let cache = to_f64(usage.cache_tokens.unwrap_or(0));
         let output = to_f64(usage.output_tokens?);
+        let cache = to_f64(usage.cache_tokens.unwrap_or(0));
+        let cache_price = if cache > 0.0 { self.cache? } else { 0.0 };
 
         Some(
-            ((input - cache).max(0.0) * self.input + cache * self.cache + output * self.output)
+            ((input - cache).max(0.0) * self.input? + cache * cache_price + output * self.output?)
                 / 1e6,
         )
     }

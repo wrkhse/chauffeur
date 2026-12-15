@@ -257,7 +257,7 @@ fn harbor_options(flags: &BTreeMap<String, String>) -> Result<harbor_run::Option
 }
 
 fn prices(flags: &BTreeMap<String, String>) -> Result<Prices, String> {
-    let price = |name: &str| flags.get(name).map_or(Ok(0.0), |_| dollars(flags, name));
+    let price = |name: &str| flags.get(name).map(|_| dollars(flags, name)).transpose();
 
     Ok(Prices {
         input: price("price-in")?,

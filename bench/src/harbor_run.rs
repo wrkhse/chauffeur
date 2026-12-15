@@ -14,8 +14,6 @@ use crate::stats::{mean_f64, to_f64};
 
 /// The Harbor agent: OpenCode V2 with Chauffeur, from `harbor/`.
 const AGENT: &str = "chauffeur_agent:ChauffeurOpenCode";
-/// Host variables the daemon's judges read, forwarded into each trial.
-const JUDGE_ENV: &[&str] = &["TYPESAFE_", "SUBQ_", "FASTINO_"];
 
 /// What `harbor-run` compares, and how.
 #[derive(Clone, Debug, PartialEq)]
@@ -92,7 +90,7 @@ pub struct Estimate {
 /// # Errors
 /// An unreadable folder, or one with no trials.
 pub fn estimate(dir: &Path, prices: Prices) -> Result<Estimate, String> {
-    let trials = trials_under(dir)?;
+    let trials = trials_under(dir, 3)?;
     if trials.is_empty() {
         return Err(format!("no Harbor trials under {}", dir.display()));
     }
@@ -109,15 +107,21 @@ pub fn estimate(dir: &Path, prices: Prices) -> Result<Estimate, String> {
     })
 }
 
-fn trials_under(dir: &Path) -> Result<Vec<Trial>, String> {
+/// Trials in `dir` and its folders, a few levels down (a `harbor-run` folder's
+/// trials sit at `jobs/<job>/<trial>`); links are not followed.
+fn trials_under(dir: &Path, depth: usize) -> Result<Vec<Trial>, String> {
     let mut found = harbor::read_job(dir).unwrap_or_default();
+    if depth == 0 {
+        return Ok(found);
+    }
     let entries =
         std::fs::read_dir(dir).map_err(|error| format!("read {}: {error}", dir.display()))?;
 
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() && !path.join("result.json").is_file() {
-            found.extend(trials_under(&path)?);
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) && !path.join("result.json").is_file()
+        {
+            found.extend(trials_under(&path, depth - 1)?);
         }
     }
 
@@ -201,6 +205,15 @@ pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
     let cap = options
         .max_usd
         .ok_or("a run spends money: give --max-usd (see --dry-run for an estimate)")?;
+    let single = tasks.len() * variants.len() * options.trials == 1;
+    if estimate
+        .as_ref()
+        .and_then(|estimate| estimate.cost)
+        .is_none()
+        && !single
+    {
+        return Err("without a cost estimate the first job could pass the cap: run a one-trial pilot (one task, one variant, --trials 1) and pass its folder as --estimate-from".into());
+    }
     if variants
         .iter()
         .any(|v| matches!(v.setup, Setup::Chauffeur { .. }))
@@ -238,29 +251,31 @@ pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
             options.parallel,
             &extras,
         )?;
-        let mut cost = 0.0;
-        for trial in &trials {
-            let reported = trial.usage.input_tokens.is_some() || trial.usage.cost_usd.is_some();
-            match options.prices.cost(&trial.usage) {
-                Some(value) => cost += value,
-                None if reported => {
-                    return Err(format!(
-                        "{}: {} reported tokens but no cost; give --price-in and --price-out so the cap holds",
-                        job.name, trial.task
-                    ));
-                }
-                None => {}
-            }
-        }
-        spent += cost;
+        let name = job.name.clone();
         plan.jobs.push(job);
+        // A trial whose cost is unknown may have spent anything, so the cap
+        // can no longer be held: the job counts, and the run stops.
+        let unknown: Vec<&str> = trials
+            .iter()
+            .filter(|trial| options.prices.cost(&trial.usage).is_none())
+            .map(|trial| trial.task.as_str())
+            .collect();
+        let cost: f64 = trials
+            .iter()
+            .filter_map(|trial| options.prices.cost(&trial.usage))
+            .sum();
+        spent += cost;
+        if !unknown.is_empty() {
+            plan.stopped = Some(format!(
+                "{name}: no cost for {} (no cost or tokens reported, or a --price-* missing), so the ${cap:.2} cap cannot be held; ${spent:.2} known spent",
+                unknown.join(", ")
+            ));
+            break;
+        }
         let done = to_f64(plan.jobs.len() as u64);
         per_job = Some(per_job.map_or(cost, |before| before.max(spent / done)));
         write_plan(dir, &plan)?;
-        eprintln!(
-            "{}: ${cost:.4}, ${spent:.2} spent of ${cap:.2}",
-            plan.jobs.last().map_or("", |j| j.name.as_str())
-        );
+        eprintln!("{name}: ${cost:.4}, ${spent:.2} spent of ${cap:.2}");
     }
     write_plan(dir, &plan)?;
 
@@ -302,9 +317,9 @@ pub fn extras(root: &Path, variant: &Variant, options: &Options) -> JobExtras {
             option(format!("chauffeur_config={}", root.join(config).display()));
         }
     }
-    let forwarded = std::env::vars()
-        .filter(|(name, _)| JUDGE_ENV.iter().any(|prefix| name.starts_with(prefix)));
-    for (name, value) in variant.env.clone().into_iter().chain(forwarded) {
+    // Judge credentials stay in Harbor's environment, which the agent reads,
+    // rather than on its command line.
+    for (name, value) in variant.env.clone() {
         args.push("--ae".into());
         args.push(format!("{name}={value}"));
     }

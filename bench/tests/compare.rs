@@ -112,9 +112,9 @@ fn trials_pair_by_task_and_round_and_broken_ones_drop_out() {
 #[test]
 fn prices_cost_tokens_only_when_the_agent_gave_no_cost() {
     let prices = Prices {
-        input: 1.0,
-        cache: 0.1,
-        output: 10.0,
+        input: Some(1.0),
+        cache: Some(0.1),
+        output: Some(10.0),
     };
     let usage = Usage {
         input_tokens: Some(1_000_000),
@@ -240,9 +240,125 @@ fn a_dry_run_states_the_trials_and_the_cost_and_a_run_needs_a_cap() {
     let capped = harbor_run::Options {
         max_usd: Some(1.0),
         variants: Some(vec!["base".into(), "full".into()]),
-        ..options
+        ..options.clone()
     };
     let error = harbor_run::run(root, &capped).unwrap_err();
+    assert!(error.contains("--estimate-from"), "{error}");
+    // One trial is its own pilot.
+    let pilot = harbor_run::Options {
+        tasks: Some(vec!["fix-failing-test".into()]),
+        variants: Some(vec!["full".into()]),
+        trials: 1,
+        ..capped
+    };
+    let error = harbor_run::run(root, &pilot).unwrap_err();
     assert!(error.contains("--tarball"), "{error}");
+}
+
+/// A stand-in for `harbor run`: one trial per job, reporting `$FAKE_AGENT`
+/// as its agent result.
+fn fake_harbor(dir: &Path) -> String {
+    let path = dir.join("harbor");
+    std::fs::write(
+        &path,
+        r#"#!/bin/sh
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out=$2; shift ;;
+    --job-name) name=$2; shift ;;
+  esac
+  shift
+done
+mkdir -p "$out/$name/fix-failing-test__1"
+printf '{"task_name":"chauffeur-bench/fix-failing-test","verifier_result":{"rewards":{"reward":1.0}},"exception_info":null,"agent_result":%s}' "$FAKE_AGENT" > "$out/$name/fix-failing-test__1/result.json"
+"#,
+    )
+    .unwrap();
+    std::process::Command::new("chmod")
+        .arg("+x")
+        .arg(&path)
+        .status()
+        .unwrap();
+    path.display().to_string()
+}
+
+fn capped_run(name: &str, estimate_cost: f64, cap: f64, agent: &str) -> Plan {
+    let dir = scratch(name);
+    let pilot = dir.join("pilot");
+    write_job(&pilot, "p", &[("fix-failing-test", 1.0, estimate_cost)]);
+    let options = harbor_run::Options {
+        tasks: Some(vec!["fix-failing-test".into()]),
+        variants: Some(vec!["base".into()]),
+        trials: 5,
+        model: "m".into(),
+        parallel: 1,
+        out: dir.join("out"),
+        harbor: fake_harbor(&dir),
+        tarball: None,
+        max_usd: Some(cap),
+        dry_run: false,
+        estimate_from: Some(pilot),
+        prices: Prices::default(),
+    };
+    // SAFETY: tests in this binary that run Harbor read FAKE_AGENT only here, one at a time.
+    let _guard = HARBOR.lock().unwrap();
+    unsafe { std::env::set_var("FAKE_AGENT", agent) };
+    harbor_run::run(Path::new(env!("CARGO_MANIFEST_DIR")), &options).unwrap();
+
+    serde_json::from_str(&std::fs::read_to_string(dir.join("out/plan.json")).unwrap()).unwrap()
+}
+
+static HARBOR: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn the_cap_stops_before_a_job_that_would_pass_it() {
+    let plan = capped_run("harbor-cap", 0.3, 1.0, r#"{"cost_usd":0.3}"#);
+
+    // 0.3 a job: three fit under 1.00, a fourth would not.
+    assert_eq!(plan.jobs.len(), 3, "{plan:?}");
+    assert!(plan.stopped.unwrap().contains("would pass the $1.00 cap"));
+}
+
+#[test]
+fn a_trial_with_no_known_cost_stops_the_run_after_its_job() {
+    let plan = capped_run(
+        "harbor-unknown",
+        0.01,
+        1.0,
+        r#"{"n_input_tokens":null,"cost_usd":null}"#,
+    );
+
+    assert_eq!(plan.jobs.len(), 1, "{plan:?}");
+    assert!(
+        plan.stopped
+            .unwrap()
+            .contains("no cost for fix-failing-test")
+    );
+}
+
+#[test]
+fn a_missing_price_leaves_the_cost_unknown() {
+    let usage = Usage {
+        input_tokens: Some(1000),
+        cache_tokens: Some(0),
+        output_tokens: Some(100),
+        cost_usd: None,
+    };
+    let input_only = Prices {
+        input: Some(1.0),
+        ..Prices::default()
+    };
+
+    assert_eq!(input_only.cost(&usage), None);
+    let both = Prices {
+        output: Some(10.0),
+        ..input_only
+    };
+    assert!(close(both.cost(&usage).unwrap(), 0.002));
+    let cached = Usage {
+        cache_tokens: Some(500),
+        ..usage
+    };
+    assert_eq!(both.cost(&cached), None);
     let _ = harbor::read_job;
 }
