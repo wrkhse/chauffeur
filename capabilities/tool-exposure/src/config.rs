@@ -21,8 +21,8 @@ const MAX_RECOVERY_CANDIDATES: usize = 16;
 pub struct ToolExposureConfig {
     /// Tools never hidden: OpenCode's built-ins. Yours replaces the list.
     pub base: Vec<String>,
-    /// Tools always hidden: Chauffeur owns skill loading, so the host's
-    /// skill loader is never exposed.
+    /// Tools always hidden. None by default: the agent loads the skills
+    /// Chauffeur names with the host's skill tool.
     pub never_exposed: Vec<String>,
     /// At a context's first message, a group is hidden on a confident no at
     /// this bar.
@@ -299,9 +299,10 @@ mod tests {
                 "webfetch",
                 "websearch",
                 "history_search",
+                "skill",
             ]
         );
-        assert_eq!(config.never_exposed, ["skill"]);
+        assert!(config.never_exposed.is_empty());
         assert!(!config.code_mode.trim);
         assert_eq!(
             config.code_mode.always,
@@ -322,7 +323,7 @@ mod tests {
         assert_eq!(config.base, ["read"]);
         assert_eq!(config.reveal.yes(), Rule::yes(0.9, 0.4));
         assert_eq!(config.hide.no(), Rule::no(0.3, 0.4));
-        assert_eq!(config.never_exposed, ["skill"]);
+        assert!(config.never_exposed.is_empty());
     }
 
     #[test]

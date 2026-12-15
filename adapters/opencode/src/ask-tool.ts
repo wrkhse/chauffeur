@@ -4,7 +4,7 @@ import { Daemon } from "./daemon.js"
 import type { ExposureControl } from "./exposure.js"
 import { currentContext, Host, type SessionID } from "./host.js"
 import { signal, TEXT_CODE_POINTS, type HostEffect } from "./protocol.js"
-import { hostLoadsSkills, renderContext, SKILLS_METADATA_KEY, skillsInContext } from "./skills.js"
+import { renderContext, SKILLS_METADATA_KEY, skillsInContext } from "./skills.js"
 import { clip, isIntegrationMessage, userText } from "./text.js"
 import { applyNamespaces } from "./namespaces.js"
 import { fill, type HostTexts, type Texts, withTexts } from "./texts.js"
@@ -15,9 +15,9 @@ export const ASK_TOOL = "ask_chauffeur"
 // One Jev call judges the tools and skills together.
 const ASK_TIMEOUT = "8 seconds"
 
-/** The reply when nothing was granted; the host's skill tool is named while the host keeps it. */
-export function nothingFound(texts: HostTexts, hostSkills: boolean): string {
-  return hostSkills ? texts.ask_chauffeur.nothing_found_skill_tool : texts.ask_chauffeur.nothing_found
+/** The reply when nothing was granted, which names the host's skill tool. */
+export function nothingFound(texts: HostTexts): string {
+  return texts.ask_chauffeur.nothing_found
 }
 
 /** The host decodes the call's input with this schema before `execute` sees it. */
@@ -91,7 +91,7 @@ function answer({ need }: Input, context: CallContext, exposure: ExposureControl
 /** The reply when nothing was handed over: what came closest, if anything did, then what to do instead. */
 function nothingHandedOver(effects: ReadonlyArray<HostEffect>, sessionID: string, texts: HostTexts): string {
   const names = effects.flatMap((effect) => (effect.type === "suggest" && effect.agent_id === sessionID ? effect.names : []))
-  const nothing = nothingFound(texts, hostLoadsSkills())
+  const nothing = nothingFound(texts)
 
   return names.length === 0 ? nothing : `${fill(texts.ask_chauffeur.closest, { names: names.join(", ") })}\n\n${nothing}`
 }
