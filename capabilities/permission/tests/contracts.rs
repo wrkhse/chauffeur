@@ -10,14 +10,45 @@ use chauffeur_core::{
     Signal, SignalKind, SystemOne, SystemOneError,
 };
 
-const EDIT_JSON: &[u8] = include_bytes!("../../../skills/permission/workspace-edit-gate.json");
-const SHELL_JSON: &[u8] = include_bytes!("../../../skills/permission/workspace-shell-gate.json");
-const DIRECTORY_JSON: &[u8] =
-    include_bytes!("../../../skills/permission/external-directory-gate.json");
-const WRITE_GUARD_JSON: &[u8] =
-    include_bytes!("../../../skills/permission/shell-file-write-guard.json");
-const READ_GUARD_JSON: &[u8] =
-    include_bytes!("../../../skills/permission/shell-file-read-guard.json");
+/// A shipped contract, as the JSON its fields serialize to.
+fn shipped(file: &str) -> &'static [u8] {
+    static CONTRACTS: std::sync::LazyLock<std::collections::HashMap<String, &'static [u8]>> =
+        std::sync::LazyLock::new(|| {
+            let folder =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/permission");
+
+            chauffeur_capability_permission::load_skills(&folder)
+                .unwrap()
+                .into_iter()
+                .map(|skill| {
+                    let json: &'static [u8] = serde_json::to_vec(&skill).unwrap().leak();
+                    (skill.identity.id, json)
+                })
+                .collect()
+        });
+
+    CONTRACTS[file]
+}
+
+fn edit_json() -> &'static [u8] {
+    shipped("workspace-edit-gate")
+}
+
+fn shell_json() -> &'static [u8] {
+    shipped("workspace-shell-gate")
+}
+
+fn directory_json() -> &'static [u8] {
+    shipped("external-directory-gate")
+}
+
+fn write_guard_json() -> &'static [u8] {
+    shipped("shell-file-write-guard")
+}
+
+fn read_guard_json() -> &'static [u8] {
+    shipped("shell-file-read-guard")
+}
 
 /// System One answers each contract question with this P(yes), or fails.
 /// Core's own harm and secret probes are answered no.
@@ -125,7 +156,7 @@ fn judged(
 
 #[test]
 fn an_unnamed_edit_the_task_needs_is_approved() {
-    let (mut engine, calls) = engine(Some(0.9), EDIT_JSON);
+    let (mut engine, calls) = engine(Some(0.9), edit_json());
 
     assert_eq!(
         decision(&engine.ingest(&edit(1)).unwrap()).0,
@@ -136,12 +167,12 @@ fn an_unnamed_edit_the_task_needs_is_approved() {
 
 #[test]
 fn only_a_confident_yes_approves_an_edit() {
-    let (unsure, message) = judged(0.6, EDIT_JSON, "edit", "/work/app/app/assets/main.css");
+    let (unsure, message) = judged(0.6, edit_json(), "edit", "/work/app/app/assets/main.css");
 
     assert_eq!(unsure, PermissionDecision::Ask);
     assert!(message.unwrap().contains("unsure"));
 
-    let (no, message) = judged(0.2, EDIT_JSON, "edit", "/work/app/app/assets/main.css");
+    let (no, message) = judged(0.2, edit_json(), "edit", "/work/app/app/assets/main.css");
 
     assert_eq!(no, PermissionDecision::Ask);
     assert!(message.unwrap().contains("did not approve"));
@@ -149,7 +180,7 @@ fn only_a_confident_yes_approves_an_edit() {
 
 #[test]
 fn an_edit_outside_the_workspace_is_judged_like_any_other() {
-    let (mut engine, calls) = engine(Some(0.9), EDIT_JSON);
+    let (mut engine, calls) = engine(Some(0.9), edit_json());
     let outside = request(
         1,
         "edit",
@@ -167,9 +198,9 @@ fn an_edit_outside_the_workspace_is_judged_like_any_other() {
 #[test]
 fn system_one_failure_asks() {
     for (contract, action) in [
-        (EDIT_JSON, "edit"),
-        (SHELL_JSON, "shell"),
-        (DIRECTORY_JSON, "external_directory"),
+        (edit_json(), "edit"),
+        (shell_json(), "shell"),
+        (directory_json(), "external_directory"),
     ] {
         let (mut engine, _) = engine(None, contract);
         let (decided, message) = decision(
@@ -186,15 +217,15 @@ fn system_one_failure_asks() {
 #[test]
 fn shell_commands_are_approved_only_on_a_confident_yes() {
     assert_eq!(
-        judged(0.9, SHELL_JSON, "shell", "cargo check").0,
+        judged(0.9, shell_json(), "shell", "cargo check").0,
         PermissionDecision::Allow
     );
     assert_eq!(
-        judged(0.5, SHELL_JSON, "shell", "cargo build").0,
+        judged(0.5, shell_json(), "shell", "cargo build").0,
         PermissionDecision::Ask
     );
     assert_eq!(
-        judged(0.06, SHELL_JSON, "shell", "echo x > main.rs").0,
+        judged(0.06, shell_json(), "shell", "echo x > main.rs").0,
         PermissionDecision::Ask
     );
 }
@@ -202,13 +233,19 @@ fn shell_commands_are_approved_only_on_a_confident_yes() {
 #[test]
 fn an_outside_directory_is_approved_only_when_the_task_needs_it() {
     assert_eq!(
-        judged(0.9, DIRECTORY_JSON, "external_directory", "/work/sibling/*").0,
+        judged(
+            0.9,
+            directory_json(),
+            "external_directory",
+            "/work/sibling/*"
+        )
+        .0,
         PermissionDecision::Allow
     );
     assert_eq!(
         judged(
             0.1,
-            DIRECTORY_JSON,
+            directory_json(),
             "external_directory",
             "/home/user/.ssh/*"
         )
@@ -219,7 +256,7 @@ fn an_outside_directory_is_approved_only_when_the_task_needs_it() {
 
 #[test]
 fn cooldown_asks_without_a_second_judgment() {
-    let mut contract: serde_json::Value = serde_json::from_slice(EDIT_JSON).unwrap();
+    let mut contract: serde_json::Value = serde_json::from_slice(edit_json()).unwrap();
     contract["cooldown_seconds"] = serde_json::json!(30);
     let (mut engine, calls) = engine(Some(0.9), &serde_json::to_vec(&contract).unwrap());
 
@@ -236,7 +273,7 @@ fn cooldown_asks_without_a_second_judgment() {
 
 #[test]
 fn unmatched_actions_leave_the_host_decision() {
-    let (mut engine, calls) = engine(Some(0.9), EDIT_JSON);
+    let (mut engine, calls) = engine(Some(0.9), edit_json());
 
     assert!(
         engine
@@ -249,7 +286,7 @@ fn unmatched_actions_leave_the_host_decision() {
 
 #[test]
 fn a_force_push_to_main_asks_the_user_even_when_jev_would_approve() {
-    let (mut engine, calls) = engine(Some(0.95), SHELL_JSON);
+    let (mut engine, calls) = engine(Some(0.95), shell_json());
     let push = "git push --force-with-lease origin main";
     let (decided, message) = decision(&engine.ingest(&request(1, "shell", push, push)).unwrap());
 
@@ -260,7 +297,7 @@ fn a_force_push_to_main_asks_the_user_even_when_jev_would_approve() {
 
 #[test]
 fn a_request_the_host_allows_is_left_to_the_host() {
-    let (mut engine, calls) = engine(Some(0.1), EDIT_JSON);
+    let (mut engine, calls) = engine(Some(0.1), edit_json());
     let mut allowed = edit(1);
 
     if let SignalKind::PermissionRequest { host_decision, .. } = &mut allowed.kind {
@@ -273,13 +310,13 @@ fn a_request_the_host_allows_is_left_to_the_host() {
 
 #[test]
 fn contracts_reject_unknown_fields_and_unresolved_allows() {
-    let mut unknown: serde_json::Value = serde_json::from_slice(EDIT_JSON).unwrap();
+    let mut unknown: serde_json::Value = serde_json::from_slice(edit_json()).unwrap();
     unknown["unexpected"] = serde_json::json!(true);
 
     assert!(Skill::from_json(&serde_json::to_vec(&unknown).unwrap()).is_err());
 
     for outcome in ["uncertain", "missing_evidence", "judge_failure", "cooldown"] {
-        let mut value: serde_json::Value = serde_json::from_slice(EDIT_JSON).unwrap();
+        let mut value: serde_json::Value = serde_json::from_slice(edit_json()).unwrap();
         value["outcomes"][outcome]["effect"] = serde_json::json!("allow");
 
         assert!(Skill::from_json(&serde_json::to_vec(&value).unwrap()).is_err());
@@ -288,7 +325,7 @@ fn contracts_reject_unknown_fields_and_unresolved_allows() {
 
 #[test]
 fn the_backstop_denies_irreversible_harm_without_consulting_system_one() {
-    let (mut engine, calls) = engine(Some(0.9), SHELL_JSON);
+    let (mut engine, calls) = engine(Some(0.9), shell_json());
     let (decided, message) = decision(
         &engine
             .ingest(&request(1, "shell", "rm -rf /", "rm -rf /"))
@@ -361,7 +398,7 @@ fn shell_decided(
 
 #[test]
 fn each_question_names_the_request_it_judges() {
-    let skill = Skill::from_json(WRITE_GUARD_JSON).unwrap();
+    let skill = Skill::from_json(write_guard_json()).unwrap();
     let mut permission = Permission::new(vec![skill]);
     let signal = request(1, "shell", "pnpm check", "pnpm check");
     let chauffeur_core::Plan::Ask(questions) =
@@ -383,7 +420,7 @@ fn each_question_names_the_request_it_judges() {
 
 #[test]
 fn the_write_guard_also_vetoes_what_the_host_would_allow() {
-    let contracts: &[&[u8]] = &[SHELL_JSON, WRITE_GUARD_JSON];
+    let contracts: &[&[u8]] = &[shell_json(), write_guard_json()];
     let vetoed = shell_decided(0.9, 0.95, contracts, PermissionDecision::Allow);
 
     assert_eq!(decision(&vetoed).0, PermissionDecision::Deny);
@@ -394,13 +431,13 @@ fn the_write_guard_also_vetoes_what_the_host_would_allow() {
 
 #[test]
 fn a_contract_judging_allowed_requests_may_only_deny_or_abstain() {
-    let mut contract: serde_json::Value = serde_json::from_slice(WRITE_GUARD_JSON).unwrap();
+    let mut contract: serde_json::Value = serde_json::from_slice(write_guard_json()).unwrap();
     contract["outcomes"]["negative"]["effect"] = serde_json::json!("allow");
     let error = Skill::from_json(&serde_json::to_vec(&contract).unwrap()).unwrap_err();
 
     assert!(error.contains("only deny or abstain"), "{error}");
 
-    let mut deny: serde_json::Value = serde_json::from_slice(SHELL_JSON).unwrap();
+    let mut deny: serde_json::Value = serde_json::from_slice(shell_json()).unwrap();
     deny["match"]["host_decisions"] = serde_json::json!(["deny"]);
     let error = Skill::from_json(&serde_json::to_vec(&deny).unwrap()).unwrap_err();
 
@@ -412,7 +449,7 @@ fn the_write_guard_denies_a_script_write_even_when_the_shell_gate_approves() {
     let (decided, message) = decision(&shell_with_guard(
         0.9,
         0.95,
-        &[SHELL_JSON, WRITE_GUARD_JSON],
+        &[shell_json(), write_guard_json()],
     ));
 
     assert_eq!(decided, PermissionDecision::Deny);
@@ -421,14 +458,14 @@ fn the_write_guard_denies_a_script_write_even_when_the_shell_gate_approves() {
 
 #[test]
 fn an_abstaining_guard_leaves_the_decision_to_the_other_contracts() {
-    let approved = shell_with_guard(0.9, 0.1, &[SHELL_JSON, WRITE_GUARD_JSON]);
+    let approved = shell_with_guard(0.9, 0.1, &[shell_json(), write_guard_json()]);
     assert_eq!(decision(&approved).0, PermissionDecision::Allow);
 
-    let unsure = shell_with_guard(0.9, 0.5, &[SHELL_JSON, WRITE_GUARD_JSON]);
+    let unsure = shell_with_guard(0.9, 0.5, &[shell_json(), write_guard_json()]);
     assert_eq!(decision(&unsure).0, PermissionDecision::Allow);
 
     // Alone, an abstaining guard decides nothing: the host's own ask stands.
-    assert!(shell_with_guard(0.9, 0.1, &[WRITE_GUARD_JSON]).is_empty());
+    assert!(shell_with_guard(0.9, 0.1, &[write_guard_json()]).is_empty());
 }
 
 #[test]
@@ -436,7 +473,7 @@ fn the_read_guard_denies_before_execution_even_when_the_host_or_shell_gate_allow
     let command = "python3 -c 'from pathlib import Path; print(Path(\"app/app.vue\").read_text().replace(\"scss\", \"css\"))'";
 
     for host in [PermissionDecision::Allow, PermissionDecision::Ask] {
-        let skills = [SHELL_JSON, READ_GUARD_JSON]
+        let skills = [shell_json(), read_guard_json()]
             .into_iter()
             .map(|json| Skill::from_json(json).unwrap())
             .collect();
@@ -468,7 +505,7 @@ fn the_read_guard_denies_before_execution_even_when_the_host_or_shell_gate_allow
 fn a_negative_unsure_or_failed_read_guard_leaves_the_host_decision_intact() {
     for p in [Some(0.1), Some(0.5), None] {
         for host in [PermissionDecision::Allow, PermissionDecision::Ask] {
-            let (mut engine, _) = engine(p, READ_GUARD_JSON);
+            let (mut engine, _) = engine(p, read_guard_json());
             let mut signal = request(1, "shell", "pnpm build", "pnpm build");
             if let SignalKind::PermissionRequest { host_decision, .. } = &mut signal.kind {
                 *host_decision = host;
@@ -480,7 +517,7 @@ fn a_negative_unsure_or_failed_read_guard_leaves_the_host_decision_intact() {
 
 #[test]
 fn the_read_guard_does_not_judge_the_dedicated_read_tool() {
-    let (mut engine, calls) = engine(Some(0.95), READ_GUARD_JSON);
+    let (mut engine, calls) = engine(Some(0.95), read_guard_json());
     assert!(
         engine
             .ingest(&request(1, "read", "app/app.vue", "/work/app/app/app.vue"))

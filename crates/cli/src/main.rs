@@ -128,33 +128,39 @@ fn validate_skill(path: &str) -> Result<(), String> {
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         let source = String::from_utf8(bytes).map_err(|error| format!("{path}: {error}"))?;
-        let rule = chauffeur_capability_rules::Rule::from_js(&name, &source)
-            .map_err(|error| format!("{path}: {error}"))?;
+        let script = chauffeur_script::Script::load(&name, &source)?;
 
-        print_rule(&rule);
+        // A rule names its trigger; anything else is a permission contract.
+        if script.data().get("on").is_some() {
+            let rule = chauffeur_capability_rules::Rule::from_js(&name, &source)
+                .map_err(|error| format!("{path}: {error}"))?;
 
-        return Ok(());
-    }
-    let value: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|error| format!("{path}: {error}"))?;
+            print_rule(&rule);
 
-    if value.get("rules").is_some() {
-        let book = chauffeur_capability_rules::Rulebook::from_json(&bytes)
-            .map_err(|error| format!("{path}: {error}"))?;
-        println!("{}: {} rule(s)", book.id, book.rules.len());
-        for rule in &book.rules {
-            print_rule(rule);
+            return Ok(());
         }
-        return Ok(());
-    }
+    } else {
+        let value: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|error| format!("{path}: {error}"))?;
 
-    if value.get("on").is_some() {
-        let rule = chauffeur_capability_rules::Rule::from_json(&bytes)
-            .map_err(|error| format!("{path}: {error}"))?;
+        if value.get("rules").is_some() {
+            let book = chauffeur_capability_rules::Rulebook::from_json(&bytes)
+                .map_err(|error| format!("{path}: {error}"))?;
+            println!("{}: {} rule(s)", book.id, book.rules.len());
+            for rule in &book.rules {
+                print_rule(rule);
+            }
+            return Ok(());
+        }
 
-        print_rule(&rule);
+        if value.get("on").is_some() {
+            let rule = chauffeur_capability_rules::Rule::from_json(&bytes)
+                .map_err(|error| format!("{path}: {error}"))?;
 
-        return Ok(());
+            print_rule(&rule);
+
+            return Ok(());
+        }
     }
 
     let skill = load_skill(Path::new(path))?;

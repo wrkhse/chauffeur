@@ -1,6 +1,7 @@
 //! Permission capability: every loaded skill contract that matches a
-//! permission request checks its deterministic evidence, asks its one typed
-//! question, and the most restrictive outcome answers the host.
+//! permission request checks its deterministic evidence, lets its code decide
+//! when it has `decide`, else asks its one typed question, and the most
+//! restrictive outcome answers the host.
 
 mod config;
 pub mod contract;
@@ -97,7 +98,11 @@ impl Permission {
             } else if self.cooling(&signal.agent_id, skill, signal.at) {
                 outcomes.push(&skill.outcomes.cooldown);
             } else {
-                outcomes.push(judged(skill, judgment));
+                outcomes.push(match decided(skill, &signal.kind) {
+                    Ok(Some(branch)) => outcome(skill, branch),
+                    Ok(None) => judged(skill, judgment),
+                    Err(()) => &skill.outcomes.judge_failure,
+                });
                 record.push(id);
             }
         }
@@ -162,6 +167,8 @@ impl Capability for Permission {
             .into_iter()
             .filter(|skill| contract::missing_evidence(skill, &evidence).is_empty())
             .filter(|skill| !self.cooling(&signal.agent_id, skill, signal.at))
+            // Code that settles the request, or fails, asks nothing.
+            .filter(|skill| matches!(decided(skill, &signal.kind), Ok(None)))
             .map(|skill| question(&self.config.texts.question, skill, &signal.kind))
             .collect();
 
@@ -206,12 +213,57 @@ fn judged<'a>(skill: &'a Skill, judgment: &Judgment<'_>) -> &'a Outcome {
         Judgment::NotAsked | Judgment::Failed => None,
     };
 
+    branch.map_or(&skill.outcomes.judge_failure, |branch| {
+        outcome(skill, branch)
+    })
+}
+
+const fn outcome(skill: &Skill, branch: Branch) -> &Outcome {
     match branch {
-        Some(Branch::Positive) => &skill.outcomes.positive,
-        Some(Branch::Negative) => &skill.outcomes.negative,
-        Some(Branch::Uncertain) => &skill.outcomes.uncertain,
-        None => &skill.outcomes.judge_failure,
+        Branch::Positive => &skill.outcomes.positive,
+        Branch::Negative => &skill.outcomes.negative,
+        Branch::Uncertain => &skill.outcomes.uncertain,
     }
+}
+
+/// The branch a JavaScript contract's `decide` settles for this request; an
+/// error is logged and is a judge failure.
+fn decided(skill: &Skill, request: &SignalKind) -> Result<Option<Branch>, ()> {
+    if skill.script.is_none() {
+        return Ok(None);
+    }
+
+    skill.decide(&facts(request)).map_err(|error| {
+        eprintln!("chauffeur: contract {}: {error}", skill.identity.id);
+    })
+}
+
+/// What a contract's `decide` sees: the request and its exact evidence.
+fn facts(request: &SignalKind) -> serde_json::Value {
+    let SignalKind::PermissionRequest {
+        action,
+        resources,
+        request: text,
+        workspace,
+        user_requests,
+        host_decision,
+    } = request
+    else {
+        return serde_json::Value::Null;
+    };
+
+    serde_json::json!({
+        "action": action,
+        "resources": resources
+            .iter()
+            .map(|resource| serde_json::json!({ "requested": resource.requested, "resolved": resource.resolved }))
+            .collect::<Vec<_>>(),
+        "request": text,
+        "workspace": workspace,
+        "user_requests": user_requests,
+        "host_decision": host_decision,
+        "evidence": evidence::collect(request),
+    })
 }
 
 /// The most restrictive outcome wins: deny, then ask, then allow. Prompt and

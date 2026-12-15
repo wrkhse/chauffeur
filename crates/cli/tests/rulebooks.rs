@@ -14,7 +14,7 @@ fn validate(path: &Path) -> Output {
 #[test]
 fn shipped_rules_and_rulebooks_validate_through_the_cli() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
-    for folder in ["rules", "rulebooks"] {
+    for folder in ["rules", "rulebooks", "permission"] {
         for file in std::fs::read_dir(root.join(folder)).unwrap() {
             let path = file.unwrap().path();
             if path

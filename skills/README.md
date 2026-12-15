@@ -143,6 +143,33 @@ and `when.history` stay data, and the other `when` gates still work beside
 16 MiB of memory and 50 ms; an error, a timeout or a non-boolean answer is
 logged and admits nothing. A file is at most 16 KiB.
 
+### Permission contracts as JavaScript
+
+A permission contract may be a `.js` module too (the shipped five are): its
+default export holds the contract's fields, and may add `decide(facts)`, code
+that settles a request without asking Jev. It returns `"positive"`,
+`"negative"` or `"uncertain"`, whose outcome then applies as if Jev had
+answered, or `null` to ask Jev as usual. It runs only once the contract's
+evidence and cooldown pass.
+
+```js
+export default {
+  // ...the contract's fields, as in its JSON form...
+  decide(facts) {
+    const command = facts.resources[0].resolved;
+    if (command.startsWith("cargo ")) return "negative";
+    return null;
+  },
+};
+```
+
+`facts` holds the request: `action`, `resources` (each `requested` and
+`resolved`), `request`, `workspace`, `user_requests`, `host_decision` and
+`evidence` (`resource_present`, `resource_within_workspace`,
+`resource_named_by_user`). It runs in the same sandbox as rules; an error,
+a timeout or another answer is logged and is the contract's `judge_failure`
+outcome. Only `decide` may be a function.
+
 ### Optional System Two review
 
 A turn-end step may carry `review`. It is off unless `enabled` is true:

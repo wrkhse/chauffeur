@@ -408,14 +408,16 @@ what each hands over.
 Contracts and Chauffeur-owned skills live apart from the code, in the
 top-level `skills/` folder, loaded from `CHAUFFEUR_SKILLS_DIR` (default
 `~/.config/chauffeur/skills`, usually a symlink to that folder):
-`permission/` holds strict JSON permission contracts, `rules/` strict JSON
-rules, and `handoff/` skills that rules hand over (`slack-cli`, `jira-cli`, `twitter-cli`), linked into a
+`permission/` holds permission contracts and `rules/` rules, each a
+JavaScript module or strict JSON, and `handoff/` skills that rules hand over (`slack-cli`, `jira-cli`, `twitter-cli`), linked into a
 directory OpenCode reads. A missing directory means no contracts of that
 kind.
 
 ### Permission
 
-Contracts in `skills/permission/` (strict JSON, validated at daemon start;
+Contracts in `skills/permission/` (JavaScript or strict JSON, validated at
+daemon start; a JavaScript contract's `decide(facts)` may settle a request's
+branch with no question;
 `chauffeur skill validate PATH` checks one) are the permission capability's
 configuration. The adapter reports every request the host does not deny,
 with the host's own decision. Task-approval contracts judge only requests the
