@@ -197,7 +197,9 @@ fn transcript(
                                 *asked.entry(rule.to_string()).or_default() += 1;
                             }
                         }
-                        lines.push(format!("asked {ids:?}"));
+                        // Each question in full (its wording, thresholds and
+                        // kind), not just its ID.
+                        lines.push(format!("asked {questions:?}"));
                         step =
                             engine.finish(Ok(ids.iter().map(|id| answer(id, index)).collect()), 1);
                     }
