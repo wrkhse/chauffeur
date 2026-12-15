@@ -552,5 +552,12 @@ fn the_shipped_javascript_contracts_match_their_json_originals() {
             "{}",
             original.identity.id
         );
+        // The scenarios here run the fields alone; a decide added to a shipped
+        // contract needs its own tests (see js_contracts.rs) before this goes.
+        assert!(
+            port.script.is_none(),
+            "{} has decide; test it in js_contracts.rs",
+            original.identity.id
+        );
     }
 }

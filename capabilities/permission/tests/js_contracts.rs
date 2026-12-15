@@ -117,6 +117,16 @@ fn code_settles_what_it_knows_and_leaves_the_rest_to_the_judge() {
 fn code_that_fails_is_a_judge_failure_and_asks_nothing() {
     // The write guard abstains on a judge failure.
     assert_eq!(run(guard(DECIDE), "boom"), (None, false));
+    // Code that runs past its 50 ms is stopped, and fails the same way.
+    let started = std::time::Instant::now();
+    assert_eq!(
+        run(
+            guard("decide = () => { for (;;) {} }"),
+            "python3 rewrite.py"
+        ),
+        (None, false)
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
 }
 
 #[test]
