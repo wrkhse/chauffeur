@@ -250,7 +250,7 @@ pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
             .find(|v| v.id == job.variant)
             .ok_or("unknown variant")?;
         let extras = extras(root, variant, options);
-        let trials = harbor::run_job(
+        let ran = harbor::run_job(
             &options.harbor,
             &dir.join("tasks"),
             AGENT,
@@ -258,9 +258,21 @@ pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
             &job.name,
             options.parallel,
             &extras,
-        )?;
+        );
         let name = job.name.clone();
         plan.jobs.push(job);
+        // A failed job may still have spent: it stays in the plan, and the run
+        // stops with what it knows.
+        let trials = match ran {
+            Ok(trials) => trials,
+            Err(error) => {
+                plan.stopped = Some(format!(
+                    "{name}: Harbor failed ({error}); its spend is unknown; ${spent:.2} known spent"
+                ));
+                write_plan(dir, &plan)?;
+                return Err(error);
+            }
+        };
         // A trial whose cost is unknown may have spent anything, so the cap
         // can no longer be held: the job counts, and the run stops.
         // A task with no trial is a cost unknown too: Harbor may have run it.
@@ -405,6 +417,9 @@ pub fn report(
             .map_err(|error| format!("read {}: {error}", path.display()))?,
     )
     .map_err(|error| format!("parse {}: {error}", path.display()))?;
+    if plan.variants.is_empty() {
+        return Err(format!("{}: no variants", path.display()));
+    }
     let mut samples = Vec::new();
 
     for job in &plan.jobs {

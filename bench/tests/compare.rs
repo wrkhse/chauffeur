@@ -537,3 +537,49 @@ fn a_malformed_pilot_trial_fails_the_estimate() {
     assert!(error.contains("b__x/result.json"), "{error}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_negative_or_endless_cost_is_unknown_and_a_backwards_span_has_no_time() {
+    let reported = |cost: f64| Usage {
+        input_tokens: None,
+        cache_tokens: None,
+        output_tokens: None,
+        cost_usd: Some(cost),
+    };
+    for cost in [-0.5, f64::INFINITY, f64::NAN] {
+        assert_eq!(Prices::default().cost(&reported(cost)), None, "{cost}");
+    }
+    assert_eq!(Prices::default().cost(&reported(0.0)), Some(0.0));
+
+    let dir = scratch("harbor-backwards");
+    let trial = dir.join("jobs/p/a__x");
+    std::fs::create_dir_all(&trial).unwrap();
+    std::fs::write(
+        trial.join("result.json"),
+        r#"{"task_name":"chauffeur-bench/a","verifier_result":null,"exception_info":null,"agent_result":null,"agent_execution":{"started_at":"2026-12-15T08:01:00Z","finished_at":"2026-12-15T08:00:00Z"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        harbor::read_job(&dir.join("jobs/p")).unwrap()[0].agent_seconds,
+        None
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_plan_with_no_variants_is_an_error_not_a_panic() {
+    let dir = scratch("harbor-novariants");
+    std::fs::write(
+        dir.join("plan.json"),
+        serde_json::to_string(&Plan {
+            model: "m".into(),
+            ..Plan::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
+
+    let error = harbor_run::report(&dir, None, Prices::default()).unwrap_err();
+    assert!(error.contains("no variants"), "{error}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

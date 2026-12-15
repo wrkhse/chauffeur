@@ -29,21 +29,26 @@ impl Prices {
     /// The trial's cost: the agent's own figure, else its tokens at these
     /// prices; none when the agent reported neither, or a price its tokens
     /// need is missing (cache reads need a cache price only when there are
-    /// some).
+    /// some). A negative or non-finite cost is unknown too: counted, it
+    /// would lower the spend the cap holds.
     #[must_use]
     pub fn cost(&self, usage: &Usage) -> Option<f64> {
-        if let Some(cost) = usage.cost_usd {
-            return Some(cost);
-        }
-        let input = to_f64(usage.input_tokens?);
-        let output = to_f64(usage.output_tokens?);
-        let cache = to_f64(usage.cache_tokens.unwrap_or(0));
-        let cache_price = if cache > 0.0 { self.cache? } else { 0.0 };
+        let cost = match usage.cost_usd {
+            Some(cost) => cost,
+            None => {
+                let input = to_f64(usage.input_tokens?);
+                let output = to_f64(usage.output_tokens?);
+                let cache = to_f64(usage.cache_tokens.unwrap_or(0));
+                let cache_price = if cache > 0.0 { self.cache? } else { 0.0 };
 
-        Some(
-            ((input - cache).max(0.0) * self.input? + cache * cache_price + output * self.output?)
-                / 1e6,
-        )
+                ((input - cache).max(0.0) * self.input?
+                    + cache * cache_price
+                    + output * self.output?)
+                    / 1e6
+            }
+        };
+
+        (cost.is_finite() && cost >= 0.0).then_some(cost)
     }
 }
 
@@ -258,12 +263,14 @@ impl Comparison {
 /// Pair `b`'s trials with `a`'s by task and round.
 #[must_use]
 pub fn compare(samples: &[Sample], a: &str, b: &str, prices: Prices) -> Comparison {
+    // A second trial of one task in one round is left out of the pairs, as
+    // Harbor runs each once; the first is kept.
     let index = |variant: &str| -> BTreeMap<(String, usize), &Sample> {
-        samples
-            .iter()
-            .filter(|s| s.variant == variant)
-            .map(|s| ((s.trial.task.clone(), s.round), s))
-            .collect()
+        let mut index = BTreeMap::new();
+        for s in samples.iter().filter(|s| s.variant == variant) {
+            index.entry((s.trial.task.clone(), s.round)).or_insert(s);
+        }
+        index
     };
     let (left, right) = (index(a), index(b));
     let mut comparison = Comparison {

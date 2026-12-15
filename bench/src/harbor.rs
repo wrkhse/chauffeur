@@ -377,9 +377,16 @@ pub fn read_job(job: &Path) -> Result<Vec<Trial>, String> {
                 output_tokens: agent.n_output_tokens,
                 cost_usd: agent.cost_usd,
             }),
-            agent_seconds: raw.agent_execution.and_then(|span| {
-                Some(seconds(span.finished_at.as_deref()?)? - seconds(span.started_at.as_deref()?)?)
-            }),
+            // A span that ends before it starts is unknown, not negative.
+            agent_seconds: raw
+                .agent_execution
+                .and_then(|span| {
+                    Some(
+                        seconds(span.finished_at.as_deref()?)?
+                            - seconds(span.started_at.as_deref()?)?,
+                    )
+                })
+                .filter(|seconds| seconds.is_finite() && *seconds >= 0.0),
         });
     }
     trials.sort_by(|a, b| a.task.cmp(&b.task));
