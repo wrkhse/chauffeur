@@ -362,3 +362,121 @@ fn a_missing_price_leaves_the_cost_unknown() {
     assert_eq!(both.cost(&cached), None);
     let _ = harbor::read_job;
 }
+
+#[test]
+fn a_pilot_with_any_unknown_cost_gives_no_cost_estimate() {
+    let dir = scratch("harbor-partial");
+    write_job(&dir, "p", &[("a", 1.0, 0.01)]);
+    let unknown = dir.join("jobs/p/b__x");
+    std::fs::create_dir_all(&unknown).unwrap();
+    std::fs::write(
+        unknown.join("result.json"),
+        r#"{"task_name":"chauffeur-bench/b","verifier_result":{"rewards":{"reward":1.0}},"exception_info":null,"agent_result":{"n_input_tokens":null,"cost_usd":null}}"#,
+    )
+    .unwrap();
+
+    let estimate = harbor_run::estimate(&dir, Prices::default()).unwrap();
+    assert_eq!((estimate.trials, estimate.cost), (2, None));
+
+    // The report counts the trial whose cost it cannot know.
+    let summary = compare::summarize(
+        &harbor::read_job(&dir.join("jobs/p"))
+            .unwrap()
+            .into_iter()
+            .map(|trial| sample("full", 0, trial))
+            .collect::<Vec<_>>(),
+        &["full".into()],
+        Prices::default(),
+    );
+    assert_eq!(summary[0].unknown_cost, 1);
+    assert!(
+        compare::render(&summary, &[]).contains("| $0.0100 (1 unknown) |"),
+        "{}",
+        compare::render(&summary, &[])
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_one_trial_pilot_past_its_cap_says_so() {
+    let dir = scratch("harbor-pilot-cap");
+    let options = harbor_run::Options {
+        tasks: Some(vec!["fix-failing-test".into()]),
+        variants: Some(vec!["base".into()]),
+        trials: 1,
+        model: "m".into(),
+        parallel: 1,
+        out: dir.join("out"),
+        harbor: fake_harbor(&dir),
+        tarball: None,
+        max_usd: Some(0.1),
+        dry_run: false,
+        estimate_from: None,
+        prices: Prices::default(),
+    };
+    let _guard = HARBOR.lock().unwrap();
+    // SAFETY: tests in this binary that run Harbor read FAKE_AGENT only here, one at a time.
+    unsafe { std::env::set_var("FAKE_AGENT", r#"{"cost_usd":0.3}"#) };
+    harbor_run::run(Path::new(env!("CARGO_MANIFEST_DIR")), &options).unwrap();
+    let plan: Plan =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("out/plan.json")).unwrap()).unwrap();
+
+    assert!(
+        plan.stopped
+            .as_deref()
+            .is_some_and(|stopped| stopped.contains("spent $0.30, past the $0.10 cap")),
+        "{plan:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_round_stopped_partway_is_not_counted_as_run() {
+    let dir = scratch("harbor-partial-round");
+    let mut jobs = harbor_run::schedule(&["base".into(), "full".into()], 2);
+    jobs.pop();
+    let plan = Plan {
+        model: "m".into(),
+        tasks: vec!["a".into()],
+        variants: vec!["base".into(), "full".into()],
+        trials: 2,
+        jobs,
+        stopped: Some("cap".into()),
+    };
+    std::fs::write(dir.join("plan.json"), serde_json::to_string(&plan).unwrap()).unwrap();
+    for Job { name, .. } in &plan.jobs {
+        write_job(&dir, name, &[("a", 1.0, 0.01)]);
+    }
+
+    let report =
+        std::fs::read_to_string(harbor_run::report(&dir, None, Prices::default()).unwrap())
+            .unwrap();
+    assert!(report.contains("1 of 2 rounds run in full"), "{report}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_variant_env_that_looks_like_a_credential_is_refused() {
+    let variant = |name: &str| chauffeur_bench::inputs::Variant {
+        env: [(name.to_string(), "x".to_string())].into(),
+        ..chauffeur_bench::inputs::Variant::base("v")
+    };
+
+    for name in [
+        "TYPESAFE_API_KEY",
+        "OPENAI_API_KEY",
+        "GH_TOKEN",
+        "my_secret",
+        "DB_PASSWORD",
+    ] {
+        assert_eq!(
+            harbor_run::secret_env(&[variant(name)]),
+            Some(("v".into(), name.into())),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        harbor_run::secret_env(&[variant("CHAUFFEUR_HOST_SKILLS")]),
+        None
+    );
+}

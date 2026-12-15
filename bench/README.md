@@ -89,7 +89,7 @@ and `FASTINO_*` from Harbor's own environment for the judges, so no secret goes
 on a command line; Harbor passes the model's own key.
 
 ```sh
-# A pilot: one trial runs without an estimate, under its cap
+# A pilot: one trial runs without an estimate; past its cap, the report says so
 cargo run -q -p chauffeur-bench -- harbor-run --tasks fix-failing-test --variants full \
   --trials 1 --model opencode-go/muse-ember-1.1-free --tarball harbor/dist/chauffeur-0.1.0-linux-arm64.tar.gz \
   --max-usd 0.5 --out harbor-pilot

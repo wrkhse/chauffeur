@@ -159,7 +159,9 @@ pub struct Summary {
     /// Trials with no reward: the agent or environment broke before the check.
     pub broken: usize,
     pub pass_rate: Option<Interval>,
+    /// Over the trials whose cost is known; `unknown_cost` counts the rest.
     pub mean_cost: Option<f64>,
+    pub unknown_cost: usize,
     pub mean_seconds: Option<f64>,
     pub mean_input_tokens: Option<f64>,
     pub mean_output_tokens: Option<f64>,
@@ -186,6 +188,10 @@ pub fn summarize(samples: &[Sample], variants: &[String], prices: Prices) -> Vec
                 broken: mine.len() - scored.len(),
                 pass_rate: wilson(passed, scored.len()),
                 mean_cost: known(mine.iter().map(|s| prices.cost(&s.trial.usage)).collect()),
+                unknown_cost: mine
+                    .iter()
+                    .filter(|s| prices.cost(&s.trial.usage).is_none())
+                    .count(),
                 mean_seconds: known(mine.iter().map(|s| s.trial.agent_seconds).collect()),
                 mean_input_tokens: known(
                     mine.iter()
@@ -331,8 +337,11 @@ pub fn render(summaries: &[Summary], comparisons: &[Comparison]) -> String {
             s.trials,
             s.passed,
             s.broken,
-            s.mean_cost
-                .map_or_else(|| "–".into(), |c| format!("${c:.4}")),
+            match (s.mean_cost, s.unknown_cost) {
+                (None, _) => "–".into(),
+                (Some(c), 0) => format!("${c:.4}"),
+                (Some(c), unknown) => format!("${c:.4} ({unknown} unknown)"),
+            },
             s.mean_seconds
                 .map_or_else(|| "–".into(), |t| format!("{t:.0} s")),
             s.mean_input_tokens

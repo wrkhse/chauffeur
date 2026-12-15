@@ -94,15 +94,14 @@ pub fn estimate(dir: &Path, prices: Prices) -> Result<Estimate, String> {
     if trials.is_empty() {
         return Err(format!("no Harbor trials under {}", dir.display()));
     }
-    let costs: Vec<f64> = trials
-        .iter()
-        .filter_map(|t| prices.cost(&t.usage))
-        .collect();
+    // One trial of unknown cost leaves the cost unknown: a mean of the rest
+    // would understate it.
+    let costs: Option<Vec<f64>> = trials.iter().map(|t| prices.cost(&t.usage)).collect();
     let seconds: Vec<f64> = trials.iter().filter_map(|t| t.agent_seconds).collect();
 
     Ok(Estimate {
         trials: trials.len(),
-        cost: (!costs.is_empty()).then(|| mean_f64(&costs)),
+        cost: costs.map(|costs| mean_f64(&costs)),
         seconds: (!seconds.is_empty()).then(|| mean_f64(&seconds)),
     })
 }
@@ -154,7 +153,7 @@ pub fn describe(plan: &Plan, options: &Options, estimate: Option<&Estimate>) -> 
                 Some(cost) => {
                     let _ = write!(out, "${cost:.4} per trial, about ${:.2} in all", cost * total);
                 }
-                None => out.push_str("cost unknown (no cost reported; give --price-in and --price-out)"),
+                None => out.push_str("cost unknown (a trial reported no cost; give --price-in and --price-out)"),
             }
             if let Some(seconds) = estimate.seconds {
                 let hours = seconds * total / to_f64(options.parallel.max(1) as u64) / 3600.0;
@@ -205,6 +204,11 @@ pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
     let cap = options
         .max_usd
         .ok_or("a run spends money: give --max-usd (see --dry-run for an estimate)")?;
+    if let Some((variant, name)) = secret_env(&variants) {
+        return Err(format!(
+            "variant {variant}: env {name} looks like a credential, and variant env goes on Harbor's command line; put it in Harbor's own environment"
+        ));
+    }
     let single = tasks.len() * variants.len() * options.trials == 1;
     if estimate
         .as_ref()
@@ -272,6 +276,11 @@ pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
             ));
             break;
         }
+        // A pilot runs without an estimate, so its cap is checked once it is spent.
+        if spent > cap {
+            plan.stopped = Some(format!("spent ${spent:.2}, past the ${cap:.2} cap"));
+            break;
+        }
         let done = to_f64(plan.jobs.len() as u64);
         per_job = Some(per_job.map_or(cost, |before| before.max(spent / done)));
         write_plan(dir, &plan)?;
@@ -280,6 +289,26 @@ pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
     write_plan(dir, &plan)?;
 
     report(dir, None, options.prices)
+}
+
+/// A variant's env name that looks like a credential: a judge's, or a key,
+/// token, secret or password.
+#[must_use]
+pub fn secret_env(variants: &[Variant]) -> Option<(String, String)> {
+    const JUDGES: [&str; 3] = ["TYPESAFE_", "SUBQ_", "FASTINO_"];
+    const SECRETS: [&str; 4] = ["KEY", "TOKEN", "SECRET", "PASSWORD"];
+
+    variants.iter().find_map(|variant| {
+        variant
+            .env
+            .keys()
+            .find(|name| {
+                let upper = name.to_ascii_uppercase();
+                JUDGES.iter().any(|judge| upper.starts_with(judge))
+                    || SECRETS.iter().any(|secret| upper.contains(secret))
+            })
+            .map(|name| (variant.id.clone(), name.clone()))
+    })
 }
 
 fn select(root: &Path, options: &Options) -> Result<(Vec<Task>, Vec<Variant>), String> {
@@ -318,7 +347,8 @@ pub fn extras(root: &Path, variant: &Variant, options: &Options) -> JobExtras {
         }
     }
     // Judge credentials stay in Harbor's environment, which the agent reads,
-    // rather than on its command line.
+    // rather than on its command line; `run` refuses a variant env that looks
+    // like one.
     for (name, value) in variant.env.clone() {
         args.push("--ae".into());
         args.push(format!("{name}={value}"));
@@ -380,11 +410,16 @@ pub fn report(
         .iter()
         .map(|(a, b)| compare::compare(&samples, a, b, prices))
         .collect();
+    // A round counts once every variant ran in it.
+    let rounds = (0..plan.trials)
+        .filter(|round| {
+            plan.jobs.iter().filter(|job| job.round == *round).count() == plan.variants.len()
+        })
+        .count();
     let mut text = format!(
-        "# Harbor comparison\n\nModel {}; {} tasks; {} of {} rounds run.\n",
+        "# Harbor comparison\n\nModel {}; {} tasks; {rounds} of {} rounds run in full.\n",
         plan.model,
         plan.tasks.len(),
-        plan.jobs.iter().map(|job| job.round + 1).max().unwrap_or(0),
         plan.trials
     );
     if let Some(stopped) = &plan.stopped {
