@@ -7,6 +7,7 @@
 //! under a millisecond and with no service to run.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, PoisonError};
 
 use chauffeur_core::CatalogEntry;
 use rust_stemmers::{Algorithm, Stemmer};
@@ -21,9 +22,9 @@ const STOP: &[&str] = &[
     "from", "how", "i", "in", "is", "it", "its", "me", "my", "of", "on", "or", "so", "that", "the",
     "this", "to", "use", "what", "when", "which", "why", "will", "with", "you", "your",
 ];
-/// Irregular forms, read as the word whose forms they are.
+/// Irregular forms, read as the word whose forms they are. Forms that are
+/// also common words of their own ("left", "led", "saw", "ate") stay out.
 const IRREGULAR: &[(&str, &str)] = &[
-    ("ate", "eat"),
     ("began", "begin"),
     ("begun", "begin"),
     ("bought", "buy"),
@@ -37,11 +38,8 @@ const IRREGULAR: &[(&str, &str)] = &[
     ("hid", "hide"),
     ("hidden", "hide"),
     ("kept", "keep"),
-    ("led", "lead"),
-    ("left", "leave"),
     ("made", "make"),
     ("ran", "run"),
-    ("saw", "see"),
     ("seen", "see"),
     ("sent", "send"),
     ("spun", "spin"),
@@ -73,14 +71,37 @@ const SHORT_FORMS: &[(&str, &[&str])] = &[
     ("ts", &["typescript"]),
 ];
 
+/// Skill texts already split into terms: the catalog barely changes between
+/// prompts, and stemming every description again doubled a ranking's time.
+static DOCUMENTS: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
+/// Texts kept at most; past it the cache starts over.
+const MAX_DOCUMENTS: usize = 4096;
+
 /// Skill IDs, the best word match for `query` first; skills sharing no word
 /// with it follow in catalog order.
 pub(super) fn order(query: &str, catalog: &[CatalogEntry]) -> Vec<String> {
-    let documents: Vec<Vec<String>> = catalog
-        .iter()
-        .map(|skill| terms(&format!("{} {}", skill.id, skill.description)))
-        .collect();
-    let query: HashSet<String> = terms(query).into_iter().collect();
+    let stemmer = Stemmer::create(Algorithm::English);
+    let documents: Vec<Vec<String>> = {
+        let mut cache = DOCUMENTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let cache = cache.get_or_insert_with(HashMap::new);
+
+        if cache.len() > MAX_DOCUMENTS {
+            cache.clear();
+        }
+
+        catalog
+            .iter()
+            .map(|skill| {
+                let text = format!("{} {}", skill.id, skill.description);
+
+                cache
+                    .entry(text)
+                    .or_insert_with_key(|text| terms(&stemmer, text))
+                    .clone()
+            })
+            .collect()
+    };
+    let query: HashSet<String> = terms(&stemmer, query).into_iter().collect();
     let scores = scores(&query, &documents);
     let mut ranked: Vec<(usize, f32)> = scores.into_iter().enumerate().collect();
 
@@ -144,9 +165,7 @@ fn scores(query: &HashSet<String>, documents: &[Vec<String>]) -> Vec<f32> {
 
 /// Lowercase alphanumeric words, stop words dropped, short forms spelled
 /// out, each stemmed.
-fn terms(text: &str) -> Vec<String> {
-    let stemmer = Stemmer::create(Algorithm::English);
-
+fn terms(stemmer: &Stemmer, text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|word| !word.is_empty() && !STOP.contains(word))
@@ -156,7 +175,7 @@ fn terms(text: &str) -> Vec<String> {
                 .find(|(short, _)| *short == word)
                 .map_or_else(|| vec![word], |(_, words)| words.to_vec())
         })
-        .map(|word| stem(&stemmer, word))
+        .map(|word| stem(stemmer, word))
         .collect()
 }
 
@@ -222,6 +241,9 @@ mod tests {
 
     #[test]
     fn a_short_form_reads_as_the_words_it_stands_for() {
+        let stemmer = Stemmer::create(Algorithm::English);
+        let terms = |text: &str| terms(&stemmer, text);
+
         assert_eq!(
             terms("open a PR on gh"),
             terms("open a pull request on github")
