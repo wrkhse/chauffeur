@@ -31,8 +31,10 @@ from harbor.environments.base import BaseEnvironment
 PREFIX = "/opt/chauffeur"
 PORT = 47100
 URL = f"http://127.0.0.1:{PORT}"
-# The plugin's own dependencies, as adapters/opencode/package.json pins them.
-PLUGIN_DEPENDENCIES = {"@opencode/plugin": "2.0.28", "effect": "4.0.1"}
+# The plugin's package and lockfile: its runtime dependencies install from
+# them exactly, so a bump there reaches the trials.
+PLUGIN_PACKAGE = Path(__file__).resolve().parents[2] / "adapters" / "opencode"
+PLUGIN_UPLOAD = "/tmp/chauffeur-plugin"
 HEALTH_WAIT_SECONDS = 30
 
 
@@ -72,6 +74,9 @@ class ChauffeurOpenCode(OpenCodeV2):
             return
 
         await environment.upload_file(self._tarball, "/tmp/chauffeur.tar.gz")
+        await self.exec_as_root(environment, command=f"mkdir -p {PLUGIN_UPLOAD} && chmod 777 {PLUGIN_UPLOAD}")
+        for name in ("package.json", "package-lock.json"):
+            await environment.upload_file(PLUGIN_PACKAGE / name, f"{PLUGIN_UPLOAD}/{name}")
         await self.exec_as_root(
             environment,
             command=f"mkdir -p {PREFIX} && tar -xzf /tmp/chauffeur.tar.gz -C {PREFIX} && rm /tmp/chauffeur.tar.gz",
@@ -81,13 +86,15 @@ class ChauffeurOpenCode(OpenCodeV2):
         if self._overrides is not None:
             await environment.upload_dir(self._overrides, config_dir)
 
+        # The variant's own settings first: the folders the trial collects and
+        # sourcefed staying off are not the variant's to change.
         daemon_env = {
+            **self._daemon_env,
             "CHAUFFEUR_STATE_DIR": self._state_dir,
             "CHAUFFEUR_CONFIG_DIR": config_dir,
             "CHAUFFEUR_SKILLS_DIR": f"{PREFIX}/share/chauffeur/skills",
             "CHAUFFEUR_DISABLE": self._disable,
             "CHAUFFEUR_SOURCEFED": "off",
-            **self._daemon_env,
         }
         assignments = " ".join(f"{name}={shlex.quote(value)}" for name, value in daemon_env.items())
         log = shlex.quote(f"{self._state_dir}/daemon.log")
@@ -127,10 +134,9 @@ class ChauffeurOpenCode(OpenCodeV2):
         if self._tarball is None:
             return command
         folder = shlex.quote(self._config_directory.as_posix())
-        package = shlex.quote(json.dumps({"dependencies": PLUGIN_DEPENDENCIES}))
         return (
             f"{command} && mkdir -p {folder}/plugins "
             f"&& ln -sf {PREFIX}/share/chauffeur/dist/index.mjs {folder}/plugins/chauffeur.js "
-            f"&& echo {package} > {folder}/package.json "
-            f"&& (cd {folder} && npm install --silent --no-audit --no-fund)"
+            f"&& cp {PLUGIN_UPLOAD}/package.json {PLUGIN_UPLOAD}/package-lock.json {folder}/ "
+            f"&& (cd {folder} && npm ci --omit=dev --ignore-scripts --silent --no-audit --no-fund)"
         )

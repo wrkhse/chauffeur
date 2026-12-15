@@ -27,6 +27,8 @@ docker run --rm \
   cargo build --release --locked -p chauffeur-cli
 
 mkdir -p "$out"
+# Docker reads a relative -v source as a volume name, so make it absolute.
+out=$(cd "$out" && pwd)
 binary=$out/chauffeur-$target
 docker run --rm -v chauffeur-bench-target:/target -v "$out:/out" debian:bookworm-slim \
   cp /target/release/chauffeur "/out/chauffeur-$target"
