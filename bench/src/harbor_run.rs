@@ -119,8 +119,8 @@ fn trials_under(dir: &Path, depth: usize) -> Result<Vec<Trial>, String> {
 
     for entry in entries.flatten() {
         let path = entry.path();
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) && !path.join("result.json").is_file()
-        {
+        // Trial folders were read above; descend into the others.
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) && !harbor::is_trial(&path) {
             found.extend(trials_under(&path, depth - 1)?);
         }
     }

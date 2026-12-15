@@ -141,6 +141,15 @@ fn rounds_rotate_which_variant_goes_first() {
 }
 
 fn write_job(dir: &Path, name: &str, trials: &[(&str, f64, f64)]) {
+    // Harbor writes the job's own summary beside its trial folders; it is no
+    // trial, and has no task_name.
+    let job = dir.join("jobs").join(name);
+    std::fs::create_dir_all(&job).unwrap();
+    std::fs::write(
+        job.join("result.json"),
+        r#"{"id":"job","n_total_trials":1}"#,
+    )
+    .unwrap();
     for (task, reward, cost) in trials {
         let trial = dir.join("jobs").join(name).join(format!("{task}__x"));
         std::fs::create_dir_all(&trial).unwrap();

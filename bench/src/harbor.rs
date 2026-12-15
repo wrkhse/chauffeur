@@ -337,7 +337,18 @@ pub fn run_job(
     read_job(&jobs.join(name))
 }
 
-/// The trials of a finished Harbor job folder, sorted by task.
+/// Harbor names a trial's folder `<task>__<id>`.
+#[must_use]
+pub fn is_trial(folder: &Path) -> bool {
+    folder
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.contains("__"))
+}
+
+/// The trials of a finished Harbor job folder, sorted by task: the
+/// `result.json` of each `<task>__<id>` folder in it. Other folders, and the
+/// job's own summary `result.json`, are not trials.
 ///
 /// # Errors
 /// An unreadable folder or a malformed `result.json`.
@@ -347,11 +358,11 @@ pub fn read_job(job: &Path) -> Result<Vec<Trial>, String> {
     let mut trials = Vec::new();
 
     for entry in entries {
-        let path = entry
+        let folder = entry
             .map_err(|error| format!("read {}: {error}", job.display()))?
-            .path()
-            .join("result.json");
-        if !path.is_file() {
+            .path();
+        let path = folder.join("result.json");
+        if !is_trial(&folder) || !path.is_file() {
             continue;
         }
         let text = std::fs::read_to_string(&path)
