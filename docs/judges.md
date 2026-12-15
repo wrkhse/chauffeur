@@ -31,8 +31,8 @@ the shipped [`skills/facts/renew-context.js`](../skills/facts/renew-context.js):
 export default {
   id: "model-router/renew_context",
   answer(facts) {
-    return facts.idle_seconds >= facts.cache_seconds
-      && facts.context_tokens >= facts.context_budget;
+    const { idle_seconds, cache_seconds, context_tokens, context_budget } = facts;
+    return idle_seconds >= cache_seconds && context_tokens >= context_budget;
   },
 };
 ```
@@ -45,7 +45,9 @@ else `renewal.cache_seconds` for its provider.
 
 - `answer(facts)` returning `true` or `false` is a certain yes or no. `null`, an
   error, or reading a fact the question lacks leaves the question unanswered,
-  and its capability applies its usual failure posture. Rules run in the same
+  and its capability applies its usual failure posture. Read every fact
+  before combining them, as above: `a && facts.b` never reads `b` when `a`
+  is false, so a question lacking `b` gets a certain no instead. Rules run in the same
   QuickJS sandbox as JavaScript rules (no I/O, 16 MiB, 50 ms).
 - Your `~/.config/chauffeur/judge.json` can add routes or replace one
   (`{ "routes": { "model-router/renew_context": "system_one" } }` hands the
