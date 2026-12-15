@@ -1,6 +1,7 @@
 //! Orders a prompt's skills by the words they share with it: BM25 over each
 //! skill's name and description, with a light stemmer so "deployed" meets
-//! "deployment". On the `bench/ask` ranking sets it ranked the needed skill
+//! "deployment", "migrate" meets "migration" and "wrote" meets "writing",
+//! and a few short forms ("gh", "pr", "docs") read as the words they stand for. On the `bench/ask` ranking sets it ranked the needed skill
 //! as well as the embedding service, in well under a millisecond and with no
 //! service to run.
 
@@ -18,9 +19,90 @@ const STOP: &[&str] = &[
     "from", "how", "i", "in", "is", "it", "its", "me", "my", "of", "on", "or", "so", "that", "the",
     "this", "to", "use", "what", "when", "which", "why", "will", "with", "you", "your",
 ];
-/// Suffixes removed, longest first, when at least three letters remain.
-const SUFFIXES: &[&str] = &[
-    "ations", "ation", "ments", "ment", "ings", "ing", "ers", "er", "ies", "ied", "ed", "es", "s",
+/// Suffixes removed, the first that fits, when at least the given number of
+/// letters remain; each family runs longest first.
+const SUFFIXES: &[(&str, usize)] = &[
+    ("izations", 3),
+    ("ization", 3),
+    ("izing", 3),
+    ("izes", 3),
+    ("ized", 3),
+    ("ize", 3),
+    ("ations", 3),
+    ("ation", 3),
+    ("ating", 3),
+    ("ated", 3),
+    ("ates", 3),
+    ("ate", 3),
+    ("ions", 3),
+    ("ion", 3),
+    ("ments", 3),
+    ("ment", 3),
+    // Four, so "disable" keeps its root as "disabled" does.
+    ("ables", 4),
+    ("able", 4),
+    ("nesses", 3),
+    ("ness", 3),
+    ("ings", 3),
+    ("ing", 3),
+    ("ers", 3),
+    ("er", 3),
+    ("ies", 3),
+    ("ied", 3),
+    ("ed", 3),
+    ("es", 3),
+    ("s", 3),
+];
+/// Irregular forms, read as the word whose forms they are.
+const IRREGULAR: &[(&str, &str)] = &[
+    ("ate", "eat"),
+    ("began", "begin"),
+    ("begun", "begin"),
+    ("bought", "buy"),
+    ("broke", "break"),
+    ("broken", "break"),
+    ("built", "build"),
+    ("chose", "choose"),
+    ("chosen", "choose"),
+    ("gave", "give"),
+    ("given", "give"),
+    ("hid", "hide"),
+    ("hidden", "hide"),
+    ("kept", "keep"),
+    ("led", "lead"),
+    ("left", "leave"),
+    ("made", "make"),
+    ("ran", "run"),
+    ("saw", "see"),
+    ("seen", "see"),
+    ("sent", "send"),
+    ("spun", "spin"),
+    ("taken", "take"),
+    ("thought", "think"),
+    ("took", "take"),
+    ("written", "write"),
+    ("wrote", "write"),
+];
+/// Short forms, read as the words they stand for.
+const SHORT_FORMS: &[(&str, &[&str])] = &[
+    ("cf", &["cloudflare"]),
+    ("config", &["configuration"]),
+    ("configs", &["configuration"]),
+    ("db", &["database"]),
+    ("dbs", &["database"]),
+    ("doc", &["documentation"]),
+    ("docs", &["documentation"]),
+    ("env", &["environment"]),
+    ("gh", &["github"]),
+    ("js", &["javascript"]),
+    ("k8s", &["kubernetes"]),
+    ("msg", &["message"]),
+    ("msgs", &["message"]),
+    ("pr", &["pull", "request"]),
+    ("prs", &["pull", "request"]),
+    ("repo", &["repository"]),
+    ("repos", &["repository"]),
+    ("ts", &["typescript"]),
 ];
 
 /// Skill IDs, the best word match for `query` first; skills sharing no word
@@ -92,25 +174,37 @@ fn scores(query: &HashSet<String>, documents: &[Vec<String>]) -> Vec<f32> {
         .collect()
 }
 
-/// Lowercase alphanumeric words, stop words dropped, each stemmed.
+/// Lowercase alphanumeric words, stop words dropped, short forms spelled
+/// out, each stemmed.
 fn terms(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|word| !word.is_empty() && !STOP.contains(word))
+        .flat_map(|word| {
+            SHORT_FORMS
+                .iter()
+                .find(|(short, _)| *short == word)
+                .map_or_else(|| vec![word], |(_, words)| words.to_vec())
+        })
         .map(stem)
         .collect()
 }
 
 /// One root for a word's forms: "deployed", "deployment" and "deploys"
-/// become "deploy"; "release" and "releases" become "releas"; "running" and
-/// "runs" become "run"; "libraries" becomes "library".
+/// become "deploy"; "release" and "releases" become "releas"; "running",
+/// "runs" and "ran" become "run"; "libraries" becomes "library"; "migrate"
+/// and "migration" become "migr".
 fn stem(word: &str) -> String {
+    let word = IRREGULAR
+        .iter()
+        .find(|(form, _)| *form == word)
+        .map_or(word, |(_, base)| base);
     let root = SUFFIXES
         .iter()
-        .find_map(|suffix| {
+        .find_map(|(suffix, least)| {
             let root = word.strip_suffix(suffix)?;
 
-            (root.len() >= 3).then(|| match *suffix {
+            (root.len() >= *least).then(|| match *suffix {
                 "ies" | "ied" => format!("{root}y"),
                 _ => root.to_owned(),
             })
@@ -184,6 +278,19 @@ mod tests {
     }
 
     #[test]
+    fn a_short_form_reads_as_the_words_it_stands_for() {
+        assert_eq!(
+            terms("open a PR on gh"),
+            terms("open a pull request on github")
+        );
+        assert_eq!(terms("update the docs"), terms("update the documentation"));
+
+        let mut catalog = catalog();
+        catalog.push(skill("github", "Review pull requests and issues"));
+        assert_eq!(order("check my prs", &catalog)[0], "github");
+    }
+
+    #[test]
     fn a_words_forms_share_one_stem_and_short_words_stay_whole() {
         let same = |a: &str, b: &str| assert_eq!(stem(a), stem(b), "{a} and {b}");
 
@@ -195,6 +302,19 @@ mod tests {
         same("library", "libraries");
         same("cached", "caching");
         same("retry", "retries");
+        same("migrate", "migration");
+        same("update", "updated");
+        same("validate", "validation");
+        same("delete", "deletion");
+        same("session", "sessions");
+        same("organize", "organization");
+        same("configurable", "configure");
+        same("disable", "disabled");
+        same("state", "states");
+        same("error", "errors");
+        same("wrote", "writing");
+        same("ran", "running");
+        same("built", "building");
         assert_ne!(stem("general"), stem("generate"));
         assert_ne!(stem("universe"), stem("university"));
         assert_eq!(stem("bus"), "bus");

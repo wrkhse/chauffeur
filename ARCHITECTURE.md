@@ -26,8 +26,8 @@ document describes the current architecture.
 | Integration events and the sourcefed event gate, model switch-back, tool-group reveal, rules, persistence across restarts                           | built         |
 | Ephemeral enhancements                                                                                                                              | not yet built |
 | Code Mode tool surfacing, skill-list removal, audit log, child-session inheritance                                                                  | built         |
-| Configured remote skill sources: cheap change checks, shared parsing, files fetched on attach                                                     | built         |
-| Generic judges (System One, System Two, and the deterministic facts judge) with per-question routes; context renewal on a cold resume             | built         |
+| Configured remote skill sources: cheap change checks, shared parsing, files fetched on attach                                                       | built         |
+| Generic judges (System One, System Two, and the deterministic facts judge) with per-question routes; context renewal on a cold resume               | built         |
 
 ## Three planes
 
@@ -199,17 +199,17 @@ Effects are the host's actions, not capabilities' concepts. Core defines these,
 and no effect names the capability that asked, so a new capability needs no
 new effect and no adapter change:
 
-| Effect       | What the host does                                                                                                                                                                                                                     | Used by                                                |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| `permission` | answers the pending permission request: allow, deny, or ask with a message                                                                                                                                                             | permission contracts, the backstop                     |
-| `model`      | switches the model (with its thinking variant) and retries, or keeps it and applies its own retry policy                                                                                                                               | model router                                           |
-| `tools`      | hides or shows named tools in this context                                                                                                                                                                                             | tool exposure                                          |
-| `namespaces` | withholds or restores whole Code Mode namespaces in this session                                                                                                                                                                       | tool exposure (Code Mode trimming)                     |
-| `context`    | adds skills (the host resolves their bodies) and text to the conversation, at a `delivery`: `prompt` (with the user message being admitted), `steer` (the running turn), `resume` (wakes an idle agent), or `wait` (for the next turn) | skill exposure, tool exposure (Code Mode notes), rules |
-| `gate`       | delivers or withholds the integration event being gated                                                                                                                                                                                | event gate                                             |
-| `compact`    | compacts the context before the prompt being admitted, with the named model writing the summary; the agent keeps its own model                                                                                                         | model router (context renewal)                         |
-| `warm` | keeps the idle context's prompt cache warm: a transient request every so many seconds, at most so many times | model router (session warming) |
-| `renew_when_idle` | asks again whether to renew the context once its cache has expired, if the agent is still idle then or still waiting on its question to the user | model router (context renewal) |
+| Effect            | What the host does                                                                                                                                                                                                                     | Used by                                                |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `permission`      | answers the pending permission request: allow, deny, or ask with a message                                                                                                                                                             | permission contracts, the backstop                     |
+| `model`           | switches the model (with its thinking variant) and retries, or keeps it and applies its own retry policy                                                                                                                               | model router                                           |
+| `tools`           | hides or shows named tools in this context                                                                                                                                                                                             | tool exposure                                          |
+| `namespaces`      | withholds or restores whole Code Mode namespaces in this session                                                                                                                                                                       | tool exposure (Code Mode trimming)                     |
+| `context`         | adds skills (the host resolves their bodies) and text to the conversation, at a `delivery`: `prompt` (with the user message being admitted), `steer` (the running turn), `resume` (wakes an idle agent), or `wait` (for the next turn) | skill exposure, tool exposure (Code Mode notes), rules |
+| `gate`            | delivers or withholds the integration event being gated                                                                                                                                                                                | event gate                                             |
+| `compact`         | compacts the context before the prompt being admitted, with the named model writing the summary; the agent keeps its own model                                                                                                         | model router (context renewal)                         |
+| `warm`            | keeps the idle context's prompt cache warm: a transient request every so many seconds, at most so many times                                                                                                                           | model router (session warming)                         |
+| `renew_when_idle` | asks again whether to renew the context once its cache has expired, if the agent is still idle then or still waiting on its question to the user                                                                                       | model router (context renewal)                         |
 
 Every `context` delivery lands in history at the tail, so the cached prefix
 stays intact. Ephemeral context, appended to one request in the `context` hook,
@@ -251,9 +251,10 @@ its topic; for a request, the user's request and the need) and fills the
 signal's `ranking` with skill IDs, closest first. By default (`CHAUFFEUR_RANKING=bm25`)
 it scores shared words with BM25 over each skill's ID and description, with a
 light stemmer that gives a word's forms one root (deployed and deployment,
-release and releases, running and runs), in under a millisecond. On the
-`bench/ask` ranking sets it put the needed skill first in 39 of 45 and 28 of
-30 requests, against 35 and 26 for embeddings, with every needed skill in the
+migrate and migration, running, runs and ran) and reads a few short forms as
+the words they stand for (gh, pr, docs, k8s), in under a millisecond. On the
+`bench/ask` ranking sets it put the needed skill first in 41 of 45 and 28 of
+30 requests and in the top 3 in 43 and 30, against 37 and 26 first for embeddings, with every needed skill in the
 judged 16. `CHAUFFEUR_RANKING=embeddings` ranks by meaning on a loopback
 embedding service instead, EmbeddingGemma 2 by default (`CHAUFFEUR_EMBEDDINGS`).
 Skill vectors are cached by ID and description and embedded in
@@ -360,7 +361,7 @@ come first in that prefix.
 
 | Capability                  | Question                                                                                                                                                               | Triggered by                                                          | Effect                                               | Status |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------- | ------ |
-| Model router                | switch, and to which same-tier model, or stay? has the limit on the model left behind cleared? should a cheaper model summarize this cold context first? (facts judge)   | model usage-limit error; user message after a switch; context resumed | decision; compaction                                 | built  |
+| Model router                | switch, and to which same-tier model, or stay? has the limit on the model left behind cleared? should a cheaper model summarize this cold context first? (facts judge) | model usage-limit error; user message after a switch; context resumed | decision; compaction                                 | built  |
 | Permission / skill contract | each matching contract's typed question                                                                                                                                | permission request                                                    | decision                                             | built  |
 | Skill exposure              | does the request need each offered skill? (fan-out) is the agent using a generic approach where a skill fits?                                                          | user message; tool result and turn end; `ask_chauffeur`               | persistent                                           | built  |
 | Tool exposure               | will the task need this tool group? does the latest request need a hidden group now? which hidden groups and Code Mode namespaces cover the agent's request? (fan-out) | first user message of a context; later user messages; `ask_chauffeur` | tool set; Code Mode note                             | built  |
@@ -711,343 +712,3 @@ and the limit, lasting and unusable phrases and error types, all shipped in
 **Switch back.** The router remembers the model the agent left (the first in a
 chain of switches). On a user message at least 5 minutes later, while the
 agent is still on the model the router chose, one question asks whether that
-original limit has most likely cleared, as a fact about the limit rather than
-a trade-off against the cache: Jev judges the fact far better. At P ≥ 0.7 and
-confidence ≥ 0.4 the adapter switches back before the prompt runs. A model the
-user picked themselves forgets the origin.
-
-**Context renewal.** A prompt that continues a context with a measured reply
-first sends `context_resumed`: the session's model, the prompt size at that
-reply (input, cache read and write, output, reasoning, as OpenCode measures
-it), the model's window, the seconds since the provider last touched its
-prompt cache (that reply's end, or a later warming request), and the host's
-models. A session already on a fast-tier or last-resort model is left alone:
-re-reading its context costs little, and OpenCode compacts it the usual way
-when the window fills. Otherwise the router picks a summary model: a `renewal.pins` entry, else a
-fast-tier model on the agent's own provider, then on another provider used
-directly (recommended first), else a last-resort free model; never a
-blacklisted one, nor one on a provider the agent hit a limit on. With none,
-nothing is asked. Otherwise it asks `renew_context`, carrying the facts
-`idle_seconds`, `cache_seconds` (the model's `cache.ttl` as the user set it in
-OpenCode, a variant's first, which the adapter reads from the host's models
-and sends as `cache_seconds`; without one, `renewal.cache_seconds` per
-provider: Anthropic 300, as OpenCode writes 5-minute caches by default;
-OpenAI 1800, its shortest default lifetime; DeepSeek 3600, whose disk cache
-lasts hours; others 300),
-`context_tokens`, `context_budget`, and `context_window` when the host knows
-it. The budget (`renewal.budget`) is a share of the window (0.215) kept
-between a floor (50,000 tokens) and a ceiling (100,000): a 1M-token window
-renews at 100k, a 350k one at about 75k, a 200k one at 50k, and an unknown
-one at the ceiling. Re-reading a cold context costs its whole length at the
-cache-write rate, while a summary leaves about 30k (system prompt and tools,
-the summary, and OpenCode's verbatim tail of at most 15k), so renewal saves
-money from about 40k up. The floor matches the smallest trigger Anthropic's
-own compaction accepts, and the ceiling keeps the summary request under
-100k tokens, where Claude Haiku 5.5's price rises fivefold.
-The shipped `judge.json` routes the question to the facts judge: renew when
-idle at least the cache lifetime and the context at least the budget. A yes
-is a `compact` effect. The adapter queues
-OpenCode's compaction ahead of the prompt (`session.compact`, which runs
-before waiting prompts), treats the prompt as the first of a new context, and
-in OpenCode's `compaction` hook (if it starts within 2 minutes; a later
-compaction is OpenCode's own, on the session's model) has the summary model
-write the summary in a
-temporary child session (`session.create` on that model, `session.generate`,
-then `session.remove`), so the request carries the provider's session sign-in,
-such as a subscription plugin's, which a bare `generate.text` does not. The
-summary covers the older transcript (tool output clipped to 1,250
-characters, oldest exchanges dropped to fit the summary model's window, an
-earlier summary always kept) with OpenCode's template, from
-`hosts/opencode.json` `compaction`. OpenCode keeps its recent exchanges
-verbatim beside it. The session's own model never changes, so the prompt runs
-on it. A summary that fails, times out (3 minutes), or skips the template
-leaves the compaction to OpenCode's own model; a failed decision leaves the
-context as it is. A summary request that fails (a usage limit, an empty
-balance, a spent free allowance) has the adapter pass over that provider for
-an hour, kept in plugin storage: its models go to the engine as unusable in
-later `context_resumed` signals, so the router picks a summary model
-elsewhere. A summary that skips the template passes over nothing.
-
-Input other than a prompt, such as an integration's synthetic message, a
-finished shell's notice or a subagent's reply, wakes a session without any hook
-OpenCode runs before the model request: OpenCode promotes it and sends the
-request within milliseconds of the wake, so a compaction queued then only runs
-after the cold re-read. Such a session is renewed while it is still idle
-instead. At a turn's end, the router answers `context_idle` for a context at
-least its budget, on a model neither fast-tier nor a last resort, with a
-`renew_when_idle` effect: `after_seconds` is the cache lifetime, plus the
-warming span (`every_seconds × times`), plus `renewal.idle_margin_seconds`
-(60), as the last warming request is timed from its reply's end. The adapter
-waits that long, unless the session's next execution starts first, then sends
-`context_resumed` as for a prompt; a yes queues the compaction on the idle
-session, which runs no model turn, so whatever input comes next finds a
-renewed context. A warming request that misses the cache stops warming and
-moves the renewal up to the cache lifetime and margin after the cache was last
-read. A timer does not survive a restart of OpenCode: a session
-idle across one is renewed by its next prompt.
-
-A turn paused on the agent's question to the user goes cold the same way, and
-the answer reaches the model as a tool result, with no hook before it. When
-OpenCode opens the question tool's form (`form.created`, `metadata.kind`
-`question`), the adapter sends `context_idle` with `awaiting_answer`. The step
-that asked is not measured until its tools finish, so the size is the latest
-measured reply before it; a question in a session's first turn is not
-reported. Such a context is never warmed, as it ends in an unanswered tool
-call, so `renew_when_idle` comes after the cache lifetime and margin alone. The
-answer, or the form's cancellation, stops the timer. When it fires, the
-adapter sends `context_resumed` with the time since the question; on a yes it
-interrupts the turn, which cancels the form and sends no request, queues the
-compaction, and once it is done sends a synthetic message
-(`renewal.withdrawn_question` in the host texts) telling the agent to ask the
-same questions again, so the answer reaches the renewed context.
-
-**Session warming.** When a session the user drives finishes a turn, the
-adapter sends `context_idle`: the session's model, its context size and the
-model's window, and the model's prices at that size (the host's price tier the context reaches, in
-millionths of a dollar per million tokens), and the model's `cache.ttl` when
-the user set one. The router answers with no
-question: a `warm` effect asking for a transient request every
-`cache_seconds - renewal.warming.lead_seconds` (60), so Anthropic every 4
-minutes (once, at 59, with a 1-hour `cache.ttl`) and OpenAI every 29, for as many times as fit within
-`renewal.warming.max_seconds` (3600) of the turn's end and as pay for
-themselves. A warming request reads the context at the cache-read price, and a
-prompt after the cache expired pays the cache-write price instead, so warming
-stops once its reads would cost more than that difference: 14 times on Claude
-Opus 5.5 (reads at 0.05x, writes at 1.25x), 11 on a model reading at 0.1x.
-An unknown cache-read price, a context under `min_tokens` (20,000), or a
-provider the agent hit a usage limit on is not warmed. The adapter sends each
-request with OpenCode's `session.generate`, the keep-alive prompt from
-`hosts/opencode.json` `warming`, and stops at the session's next execution or
-request of its own; subagents' sessions are never warmed. Chauffeur's tool
-edits run on `generate` and `compaction` requests as well as the agent loop's,
-as OpenCode's own plugins do, so a warming request carries the same prompt
-prefix and refreshes the cache the next prompt reads. Every other plugin that
-edits the request must do the same: one that adds system text only on
-`context` (sourcefed 0.4.0 did) gives a warming request another prefix, so it
-rewrites the whole context instead of reading it. A warming request that wrote
-more of the cache than it read stops the session's warming and does not count
-as a warm. Once warming stops, the cache expires on its own, and the next
-prompt's `context_resumed` measures idle time from the last warming request
-that read the cache. Leave OpenCode's own `warming`
-setting off, or both warm the session.
-
-## Coupling
-
-The adapter sends **Signals** and applies **Effects**; it holds no policy.
-
-- Transport: HTTP on `127.0.0.1:18790`: `POST /rpc` for hosts, where `signal`
-  returns the effects that signal produced and the adapter applies them at
-  once; `POST /integrations/sourcefed` for sourcefed.
-- Latency: permission evaluations finish within 5 seconds or fall back (ask).
-  One engine thread serves every signal, so a busy session queues a permission
-  request behind judgments already under way; the budget covers that wait, since
-  a judgment itself is 300-400 ms.
-  Skill and tool exposure run during prompt admission, so their content lands
-  before the model replies; admission waits at most 6 s, then proceeds
-  unenhanced. The `context` hook never calls a model.
-- Hosts: designed for many, OpenCode first.
-
-| Method   | Purpose                                     |
-| -------- | ------------------------------------------- |
-| `signal` | report one observation, receive its effects |
-| `health` | readiness and the daemon's version (`{ "ok": true, "version": "0.1.0" }`) |
-| `rulebooks` | the rulebooks a host offers as commands in a workspace |
-| `texts` | the wording a host shows the agent (`{ "host": "opencode" }`) |
-| `shutdown` | stop once in-flight requests finish |
-
-**Startup.** The OpenCode plugin asks `health` when it loads. With no daemon
-answering, it starts one; with a daemon of another version, it sends
-`shutdown`, waits for the port to free, and starts its own, so plugin and
-daemon always speak the same protocol. A daemon at `CHAUFFEUR_DAEMON_URL` is
-the user's: the plugin never starts or replaces it and logs a version
-mismatch. The plugin starts `CHAUFFEUR_BIN`, else the binary from its
-`@fdcn/chauffeur-<platform>` package, else `chauffeur` on `PATH`, with
-`CHAUFFEUR_SKILLS_DIR` set to the package's `skills/` unless the user set it.
-Installed as a package, it also registers the hand-over skills in
-`skills/handoff` with OpenCode, unless the user has a skill by the same name.
-
-### OpenCode seams
-
-- **Sense:** `session.hook("prompt")` (user messages, with `skill.list()` and
-  `tool.list()` catalogs and `session.context` history), `session.hook("retry")`
-  (model errors), `session.hook("model.request")` (per-request tool state),
-  `tool.hook("execute.after")` (tool results, whose output keeps both ends
-  within the 512-code-point clip so a closing instruction survives),
-  `event.subscribe`
-  (`session.step.ended` reports model success;
-  `session.execution.started` resets per-step state;
-  `session.execution.succeeded` and `.failed` end a turn; deprecated
-  `session.idle` notifications are not emitted by the current host).
-  The build leaves `effect` and the OpenCode SDK external so subscriptions
-  use the host's runtime, not a second bundled copy. Tool results and turn ends say
-  whether the session has a parent (`subagent`), from `session.get`.
-  Permission resources are file paths for `read`, `edit`, `write`, and
-  `patch`, and command text for `shell`.
-- **Own tools:** `ask_chauffeur`. Exposure never judges it, nor a `todowrite`
-  tool that another plugin provides. Chauffeur reads the session's todo list
-  from the last `todowrite` call in `session.context` and keeps the last list
-  seen in plugin storage under `todos/<session>`, for a transcript a compaction
-  has emptied of it. The list is sent with each turn end, where rules gate on
-  `when.todos` and texts render `{todos}`. Chauffeur sends no todo reminder; a
-  rulebook stays silent about open todos so the todo plugin's reminder is the
-  only one. `tool.transform` also appends the cheaper-subagent instruction to
-  the host's `subagent` description, so the agent reads it before launching.
-- **Daemon RPC transport:** dedicated `node:http` / `node:https` sockets, not
-  Bun's shared fetch pool. Long-lived MCP and SourceFed event streams cannot
-  consume the transport's slots and queue permission checks. Each hook's
-  deadline aborts the socket, including a stalled response body.
-- **`permission`:** `permission.hook("evaluate")`, answered within 5 seconds.
-- **`model`:** `session.switchModel` (with the variant) plus the retry
-  decision; the session's model comes from `session.get`.
-- **`tools`:** the hidden list is recorded on the user message's
-  `chauffeur.hidden` metadata and deleted from `tools` in
-  `session.hook("context")`.
-- **`context`, `prompt` delivery:** skills go to `prompt.skills`, text to a
-  `data:text/plain` attachment in `prompt.files`. The prompt waits up to 6 s
-  for the engine, then proceeds unenhanced.
-- **`context`, other deliveries:** one `session.synthetic` message with the
-  text and each skill's body, recording the skills in `chauffeur.skills`
-  metadata: `delivery: "steer"`, `resume: true`, or `resume: false`. The
-  `execute.after` hook waits at most 3 s.
-- **`gate`:** the `chauffeur.gate` plugin RPC's reply.
-- **`compact`:** `session.compact` from the prompt hook, before admission,
-  or on an idle session once its `renew_when_idle` delay passes, and
-  `session.hook("compaction")` sets the hook's `result` to the summary the
-  effect's model wrote in a temporary child session, only for a compaction
-  Chauffeur queued.
-- **`warm`:** `session.generate` with the keep-alive prompt, until the
-  session's next request of its own.
-- **`renew_when_idle`:** a timer in the plugin, cancelled by the session's
-  next `session.execution.started`, or for an open question by its
-  `form.replied` or `form.cancelled`; for a question, `session.interrupt`,
-  `session.compact`, then `session.synthetic` asking the agent to ask again.
-- **Skill loading:** a `skill` deny rule on every agent via `agent.transform`.
-
-## Workspace
-
-| Path                                  | Role                                                                                                                                                                                                                                                       |
-| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `crates/core/src`                     | `lib.rs`, engine, RPC protocol, optional client, and config helpers at the root; `contracts/` holds the host/capability interfaces; `state/` holds rolling context and traces; `features/` holds backstop, redaction, and learning. No capability concepts |
-| `crates/daemon`                       | engine thread, Jev wiring, capability composition, HTTP RPC, sourcefed surface                                                                                                                                                                             |
-| `skills`                              | permission contracts, shipped rules, the backstop, hand-over skills                                                                                                                                                                                        |
-| `crates/cli`, `crates/mcp`            | drive the daemon                                                                                                                                                                                                                                           |
-| `capabilities/model-router`           | model-router capability and the provider tier-table contract                                                                                                                                                                                               |
-| `capabilities/skill-exposure`         | skill-exposure capability; configured sources, Skilld discovery and approval                                                                                                                                                                               |
-| `capabilities/skill-review`           | skill-review capability: whether a skill is safe to add                                                                                                                                                                                                    |
-| `capabilities/tool-exposure`          | tool-exposure capability                                                                                                                                                                                                                                   |
-| `capabilities/permission`             | permission capability and the skill-contract format                                                                                                                                                                                                        |
-| `capabilities/rules`                  | rules capability, the rule format, and shipped, personal, and project rule loading                                                                                                                                                                         |
-| `capabilities/event-gate`             | event-gate capability                                                                                                                                                                                                                                      |
-| `capabilities/monitors`               | the `Monitors` trait and following the agent's own PRs, issues, and threads                                                                                                                                                                                |
-| `plugins/anthropic`, `plugins/openai` | providers for the model router, their tier tables in `skills/config/providers/`                                                                                                                                                                            |
-| `plugins/sourcefed`                   | sourcefed's monitors, through its daemon                                                                                                                                                                                                                   |
-| `judges/http`                         | Shared bounded System One HTTP transport, validation and recordings |
-| `judges/jev`                          | Jev provider defaults |
-| `judges/subq`                         | SubQ Snap provider defaults |
-| `judges/facts`                        | the facts judge: deterministic rules over a question's facts |
-| `adapters/opencode`                   | signals in, effects out; an Effect plugin whose hooks share the plugin scope                                                                                                                                                                               |
-
-## Failure and bounds
-
-- Permission fails closed (ask); enhancements fail open (omitted); the model
-  router fails toward unblocking (first candidate); with the daemon down, the
-  host's own retry decision stands.
-- Bounds: 256 agents per engine (oldest evicted), 32 Situation entries within
-  16 KiB of state (oldest dropped, 32 KiB however configured), 2 KiB
-  per signal field, 400 B per catalog description, 128 skills and 128 tools per
-  signal, 256 available models per signal, a 64-deep engine queue,
-  3 s Jev timeout, 15 s engine reply timeout, 256 KiB Jev response cap, 128 KiB
-  RPC body cap.
-- **Persistence.** After every signal the daemon writes each capability's
-  per-agent memory and the Situations to `$CHAUFFEUR_STATE_DIR/state.json`
-  (default `$XDG_STATE_HOME/chauffeur` or `~/.local/state/chauffeur`),
-  atomically, and loads it at start. A state file over 8 MiB, from another
-  version, or that no longer parses is ignored, so the daemon starts fresh.
-- **Audit log.** Every signal that asked System One, was vetoed, produced
-  effects, or failed appends one JSONL record to
-  `$CHAUFFEUR_STATE_DIR/audit.jsonl`: the signal's kind and a short summary,
-  the namespaced questions, the answers or System One's error, the veto, the
-  effects, and the time spent waiting. Text is secret-redacted and clipped; the
-  file rotates once to `audit.1.jsonl` past 8 MiB. `chauffeur audit [N]` prints
-  the last N decisions, one line each.
-
-## Configuration
-
-Tunable defaults are data, not code. Each capability's judgment bars
-(`Threshold`: `at` and `confidence`, checked in `[0, 1]`), budgets, timing,
-and word lists ship in `skills/config/<capability>.json`, and core's learning
-bars in `skills/safety/learning.json`, compiled into the daemon. A file of the
-same name in `$CHAUFFEUR_CONFIG_DIR` overlays them through
-`chauffeur_core::load_layered`: objects merge field by field, lists and values
-replace whole, and an unknown field or an out-of-range value stops the daemon
-with an error naming it. Structural bounds (per-agent maps, text and file
-sizes, rounds), protocol names (capability and question IDs, schema versions),
-HTTP status codes, and validation errors stay in code.
-
-**Wording is data too.** Code decides when something is said; the words live
-in config. Each file's `texts` object holds that owner's questions to Jev,
-option descriptions, and the notices and labels it delivers:
-`skills/config/<capability>.json`, `skills/config/situation.json` (the state
-Jev sees, its `clip` rules: how much of each activity line is kept from the
-start and the end, and its `max_chars`: the whole state, oldest entries
-dropped first, since one request counts against the provider's input limit;
-the agent's closing message keeps its first 80 and last 320 characters, since
-it often ends on the question the user's next message answers, and a line
-quoting the user keeps 640 and 1,024, since a prompt is 64 KiB at most),
-`skills/safety/learning.json` and `backstop.json` (core's harm and
-secret questions, block and confirm messages). A text is a
-`chauffeur_core::Template` with named `{placeholders}`; each field accepts only
-the placeholders its code fills, checked when the file loads, so a typo is an
-error, not a stray brace in a question. Override one text by naming it in your
-file of the same name; the rest stay shipped. The host's own wording (tool
-descriptions, replies, labels) ships in `skills/config/hosts/<host>.json`: the
-daemon layers your `$CHAUFFEUR_CONFIG_DIR/hosts/<host>.json` over it, rejects
-keys the shipped file lacks (except in groups its `$open` list names, such as
-`tool_descriptions`, which take texts under any tool name), and serves it
-through the `texts` RPC method. `tool_descriptions` replaces a host tool's
-description in each request's `context` hook; the shipped set shortens nine of
-OpenCode's built-ins, about 480 tokens per request. The
-OpenCode adapter reads it every five seconds and registers its tools again when
-it changes, falling back to the shipped copy bundled into the plugin while the
-daemon is down. Rule, rulebook, and permission-contract wording already lives
-in their own files.
-
-**Hot reload.** `chauffeur_core::watch` fingerprints files and directories
-(length and modification time per file, and which files exist) and is checked
-on demand, at most once a second. The engine thread checks
-`$CHAUFFEUR_CONFIG_DIR` (including your `rules/`) and the skills folder's
-`permission/`, `rules/` and `rulebooks/` before each signal; on a change it builds a new engine from the
-files and loads the running engine's saved state and learned patterns into it,
-so sessions, running rulebooks and histories carry over. A running rulebook
-keeps its start-time snapshot. If the new files fail to load, the running
-engine stays and the error is logged once; at startup the same error stops
-the daemon. The shipped rulebook list behind the rulebooks RPC reloads the same
-way, and the OpenCode adapter re-reads the offer every five seconds,
-re-registering the slash commands when it changes. It reads `command.list()`
-afterward to materialize the lazy registry and publish additions to an idle
-TUI. In OpenCode 2.0.23, a deleted command can linger in TUI autocomplete even
-after it leaves the server registry. Project `.chauffeur/rules/`
-are read per signal already. The shipped defaults in `skills/config/` are
-compiled in and need a rebuild.
-
-| Variable                  | Default                                                      |
-| ------------------------- | ------------------------------------------------------------ |
-| `CHAUFFEUR_JUDGE`         | `jev`; also accepts `subq` or `glide`                       |
-| `CHAUFFEUR_JUDGE_FALLBACK` | unset; `jev`, `subq`, `glide`, or `none`                    |
-| `CHAUFFEUR_JUDGE_ESCALATE` | unset; a second judge for low-confidence answers           |
-| `CHAUFFEUR_JUDGE_ESCALATE_BELOW` | `0.6`; effective confidence below which answers escalate |
-| `CHAUFFEUR_JUDGE_REVIEW`  | unset; System Two profile for answers both judges doubt     |
-| `FASTINO_API_KEY`         | required when GLiDE is selected anywhere                     |
-| `TYPESAFE_API_KEY`        | required when Jev is selected as primary or fallback         |
-| `TYPESAFE_BASE_URL`       | `https://api.typesafe.ai`                                    |
-| `TYPESAFE_DEFAULT_MODEL`  | `jev-latest`                                                 |
-| `SUBQ_API_KEY`            | required when SubQ is selected as primary or fallback        |
-| `SUBQ_BASE_URL`           | `https://api.subq.ai`                                       |
-| `SUBQ_DEFAULT_MODEL`      | `subq-snap-preview`                                         |
-| `CHAUFFEUR_CONFIG_DIR`    | `~/.config/chauffeur`                                        |
-| `CHAUFFEUR_SKILLS_DIR`    | the plugin package's `skills/`, else `$CHAUFFEUR_CONFIG_DIR/skills` |
-| `CHAUFFEUR_STATE_DIR`     | `$XDG_STATE_HOME/chauffeur`, else `~/.local/state/chauffeur` |
-| `CHAUFFEUR_DAEMON_URL`    | `http://127.0.0.1:18790`                                     |
-| `CHAUFFEUR_DAEMON_TOKEN`  | unset                                                        |
-| `CHAUFFEUR_IDLE_STEERING` | `false`; `true` enables idle reminders in the daemon         |
-| `CHAUFFEUR_BIN`           | the plugin package's binary, else `chauffeur` on `PATH`      |
