@@ -4,6 +4,7 @@
 //! (`null`). A check that throws, runs too long, or answers anything else asks
 //! the user.
 
+use std::io::Read;
 use std::path::Path;
 
 use chauffeur_core::backstop::{Check, Checked};
@@ -30,13 +31,13 @@ pub fn load(config_dir: &Path) -> Result<Backstop, String> {
 }
 
 fn from_js(path: &Path) -> Result<Backstop, String> {
-    let size = std::fs::metadata(path)
-        .map_err(|error| error.to_string())?
-        .len();
-    if size > MAX_BYTES {
+    let mut source = String::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_BYTES + 1).read_to_string(&mut source))
+        .map_err(|error| error.to_string())?;
+    if source.len() as u64 > MAX_BYTES {
         return Err(format!("larger than {MAX_BYTES} bytes"));
     }
-    let source = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
     let script = Script::load("backstop.js", &source)?;
 
     if let Some(other) = script
@@ -125,6 +126,50 @@ mod tests {
         } else {
             "pass"
         }
+    }
+
+    /// The example in skills/README.md, word for word.
+    const EXAMPLE: &str = include_str!("../../../skills/backstop-example.js");
+
+    #[test]
+    fn the_readme_example_blocks_only_outside_the_workspace() {
+        let dir = folder("example", &[("backstop.js", EXAMPLE)]);
+        let backstop = load(&dir).unwrap();
+
+        for (command, expected) in [
+            ("rm -rf /work/app/target", "pass"),
+            ("rm -r /work/app", "pass"),
+            ("rm -rf target", "pass"),
+            ("rm -rf /work/app-evil", "block"),
+            ("rm -rf /srv/data /work/app", "block"),
+            ("rm -rf /work/app/../other", "block"),
+            ("rm -rf ~/notes", "block"),
+            ("rm -rf $HOME/notes", "block"),
+            ("rm -rf '/etc/x' # /work/app", "block"),
+            ("ls /etc", "pass"),
+        ] {
+            assert_eq!(decided(&backstop, command), expected, "{command}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_check_that_runs_too_long_asks_and_a_big_or_odd_file_is_refused() {
+        let dir = folder(
+            "slow",
+            &[("backstop.js", "export default { check() { for (;;) {} } };")],
+        );
+        assert_eq!(decided(&load(&dir).unwrap(), "cargo build"), "confirm");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let big = format!("export default {{}}; // {}", "x".repeat(70_000));
+        let dir = folder("big", &[("backstop.js", &big)]);
+        assert!(load(&dir).err().unwrap().contains("larger than"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = folder("data", &[("backstop.js", "export default { check: 1 };")]);
+        assert!(load(&dir).err().unwrap().contains("invalid backstop"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

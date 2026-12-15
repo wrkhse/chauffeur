@@ -106,6 +106,13 @@ pub enum Checked {
 /// leaves it (`None`). An error asks the user.
 pub type Check = Box<dyn Fn(&serde_json::Value) -> Result<Option<Checked>, String> + Send + Sync>;
 
+/// What the backstop does with a request, and the pattern that decided it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Stop<'a> {
+    Block(&'a str),
+    Confirm(&'a str),
+}
+
 /// What a block or confirm by a [`Check`] names in place of a pattern.
 pub const CHECK: &str = "backstop.js";
 /// What a confirm names when the check failed.
@@ -201,36 +208,63 @@ impl Backstop {
         true
     }
 
-    /// The deny pattern a permission request matches, if any.
+    /// What the backstop does with a permission request: a deny pattern
+    /// (yours, shipped or learned) or the check's block, else a confirm
+    /// pattern or the check's confirm. The check runs once, so a check that
+    /// fails cannot pass a request by answering differently a second time:
+    /// it asks the user.
     #[must_use]
-    pub fn veto(&self, signal: &Signal) -> Option<&str> {
+    pub fn stop(&self, signal: &Signal) -> Option<Stop<'_>> {
         let facts = facts(signal)?;
 
-        self.patterns
+        if let Some(pattern) = self
+            .patterns
             .iter()
             .chain(&self.learned)
             .find(|pattern| matches(&facts, pattern, is_rooted(pattern)))
-            .map(String::as_str)
-            .or_else(|| (self.checked(signal) == Ok(Some(Checked::Block))).then_some(CHECK))
-    }
+        {
+            return Some(Stop::Block(pattern));
+        }
 
-    /// The confirm pattern a permission request matches, if any.
-    #[must_use]
-    pub fn confirm(&self, signal: &Signal) -> Option<&str> {
-        let facts = facts(signal)?;
+        let checked = self.checked(signal);
 
-        self.confirm
+        if checked == Ok(Some(Checked::Block)) {
+            return Some(Stop::Block(CHECK));
+        }
+        if let Some(pattern) = self
+            .confirm
             .iter()
             .find(|pattern| matches(&facts, pattern, true))
-            .map(String::as_str)
-            .or_else(|| match self.checked(signal) {
-                Ok(Some(Checked::Confirm)) => Some(CHECK),
-                Ok(_) => None,
-                Err(error) => {
-                    eprintln!("chauffeur: {CHECK}: {error}");
-                    Some(CHECK_FAILED)
-                }
-            })
+        {
+            return Some(Stop::Confirm(pattern));
+        }
+
+        match checked {
+            Ok(Some(Checked::Confirm)) => Some(Stop::Confirm(CHECK)),
+            Ok(_) => None,
+            Err(error) => {
+                eprintln!("chauffeur: {CHECK}: {error}");
+                Some(Stop::Confirm(CHECK_FAILED))
+            }
+        }
+    }
+
+    /// The deny pattern a permission request matches, if any.
+    #[must_use]
+    pub fn veto(&self, signal: &Signal) -> Option<&str> {
+        match self.stop(signal)? {
+            Stop::Block(pattern) => Some(pattern),
+            Stop::Confirm(_) => None,
+        }
+    }
+
+    /// The confirm pattern a permission request matches, if no deny does.
+    #[must_use]
+    pub fn confirm(&self, signal: &Signal) -> Option<&str> {
+        match self.stop(signal)? {
+            Stop::Confirm(pattern) => Some(pattern),
+            Stop::Block(_) => None,
+        }
     }
 
     /// The check's decision for a permission request; none without a check.
@@ -365,6 +399,28 @@ mod tests {
                 host_decision: crate::effect::PermissionDecision::Allow,
             },
         }
+    }
+
+    #[test]
+    fn a_check_runs_once_so_a_failure_cannot_pass_on_a_second_try() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let backstop = Backstop::new(Vec::new()).with_check(Box::new(move |_| {
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err("flaky".into())
+            } else {
+                Ok(None)
+            }
+        }));
+
+        assert_eq!(
+            backstop.stop(&request("bash", "make release", "")),
+            Some(Stop::Confirm(CHECK_FAILED))
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]

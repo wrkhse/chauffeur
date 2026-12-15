@@ -45,16 +45,21 @@ say. It returns `"block"`, `"confirm"` or `null`, and runs after the lists on
 every permission request, with the request's `action`, `resources` (each
 `requested` and `resolved`), `request`, `workspace`, `user_requests` and
 `host_decision`. A check that throws, runs past 50 ms or returns anything else
-asks the user. For example, to block deleting any absolute path outside the
-workspace:
+asks the user. For example, [`backstop-example.js`](backstop-example.js) blocks a recursive
+`rm` naming any absolute or home path outside the workspace (a sibling such
+as `/work/app-evil` or a path through `..` included):
 
 ```js
 export default {
   check(facts) {
     const command = facts.resources[0]?.requested ?? "";
-    const outside = /\brm\s+-\w*r\w*\s+\//.test(command)
-      && !command.includes(facts.workspace);
-    return outside ? "block" : null;
+    if (!/\brm\s+-\w*r/i.test(command)) return null;
+    const workspace = facts.workspace.replace(/\/+$/, "");
+    const inside = (path) =>
+      (path === workspace || path.startsWith(workspace + "/"))
+      && !path.split("/").includes("..");
+    const paths = command.split(/\s+/).filter((word) => /^["']?[\/~$]/.test(word));
+    return paths.every((path) => inside(path.replace(/^["']|["']$/g, ""))) ? null : "block";
   },
 };
 ```
