@@ -14,7 +14,8 @@ Agent kwargs (`--ak`):
   tarball   host path of the release tarball; omit for plain OpenCode
   disable   comma-separated capabilities to leave out (CHAUFFEUR_DISABLE)
   chauffeur_config  host folder of Chauffeur config overrides for this variant
-  daemon_env        JSON object of extra environment for the daemon, such as
+  daemon_env        JSON object of extra environment for the daemon: CHAUFFEUR_*
+                    settings, RUST_LOG and RUST_BACKTRACE only, such as
                     {"RUST_LOG": "debug"}
 """
 

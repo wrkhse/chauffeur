@@ -6,21 +6,33 @@ from collections.abc import Mapping
 
 # The judges' credentials, read from Harbor's own environment.
 JUDGE_ENV = ("TYPESAFE_", "SUBQ_", "FASTINO_")
+# Besides CHAUFFEUR_* settings, the only names a variant may set.
+RUST_ENV = ("RUST_LOG", "RUST_BACKTRACE")
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def parse_daemon_env(raw: str | Mapping[str, object] | None) -> dict[str, str]:
-    """A variant's extra daemon environment. Names go into a shell assignment
-    unquoted, so only plain names pass; a judge credential comes only from
-    Harbor's own environment, so a variant cannot set one."""
-    env = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
+    """A variant's extra daemon environment. Only Chauffeur's own settings and
+    Rust's logging pass: a loader or interpreter variable (LD_PRELOAD, PATH,
+    NODE_OPTIONS) could run a variant's code in the daemon, which holds the
+    judges' credentials. Names go into a shell assignment unquoted, so only
+    plain names pass; a judge credential comes only from Harbor's own
+    environment. Values are strings, numbers or booleans."""
+    if isinstance(raw, str):
+        env = json.loads(raw) if raw.strip() else {}
+    else:
+        env = dict(raw or {})
     if not isinstance(env, dict):
         raise ValueError("daemon_env must be a JSON object")
-    for name in env:
+    for name, value in env.items():
         if not isinstance(name, str) or not NAME.fullmatch(name):
             raise ValueError(f"daemon_env: {name!r} is not an environment variable name")
         if name.startswith(JUDGE_ENV):
             raise ValueError(f"daemon_env: {name} is a judge credential; set it in Harbor's environment")
+        if not (name.startswith("CHAUFFEUR_") or name in RUST_ENV):
+            raise ValueError(f"daemon_env: {name} is not a Chauffeur setting (CHAUFFEUR_*) or {', '.join(RUST_ENV)}")
+        if isinstance(value, (dict, list)) or value is None:
+            raise ValueError(f"daemon_env: {name} must be a string, number or boolean")
     return {name: str(value) for name, value in env.items()}
 
 

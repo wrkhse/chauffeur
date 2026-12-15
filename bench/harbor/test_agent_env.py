@@ -7,8 +7,23 @@ from agent_env import daemon_env, forwarded_env, parse_daemon_env
 
 class DaemonEnv(unittest.TestCase):
     def test_plain_names_pass_and_values_become_strings(self):
-        self.assertEqual(parse_daemon_env('{"RUST_LOG": "debug", "N": 3}'), {"RUST_LOG": "debug", "N": "3"})
+        self.assertEqual(
+            parse_daemon_env('{"RUST_LOG": "debug", "CHAUFFEUR_N": 3, "CHAUFFEUR_ON": true}'),
+            {"RUST_LOG": "debug", "CHAUFFEUR_N": "3", "CHAUFFEUR_ON": "True"},
+        )
         self.assertEqual(parse_daemon_env(None), {})
+        self.assertEqual(parse_daemon_env(""), {})
+        self.assertEqual(parse_daemon_env("  "), {})
+
+    def test_a_variable_that_could_run_code_in_the_daemon_is_refused(self):
+        for name in ("LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "PATH", "NODE_OPTIONS", "HOME", "N"):
+            with self.assertRaises(ValueError, msg=name):
+                parse_daemon_env({name: "/tmp/chauffeur-config/evil.so"})
+
+    def test_a_value_must_be_a_scalar(self):
+        for value in ({"a": 1}, [1], None):
+            with self.assertRaises(ValueError, msg=repr(value)):
+                parse_daemon_env({"CHAUFFEUR_X": value})
 
     def test_a_name_that_could_inject_shell_is_refused(self):
         for name in ("A=1 rm", "A;B", "$(x)", "1A", ""):
