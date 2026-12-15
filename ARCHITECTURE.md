@@ -26,8 +26,8 @@ document describes the current architecture.
 | Integration events and the sourcefed event gate, model switch-back, tool-group reveal, rules, persistence across restarts                           | built         |
 | Ephemeral enhancements                                                                                                                              | not yet built |
 | Code Mode tool surfacing, skill-list removal, audit log, child-session inheritance                                                                  | built         |
-| Configured remote skill sources: cheap change checks, shared parsing, files fetched on attach                                                     | built         |
-| Generic judges (System One, System Two, and the deterministic facts judge) with per-question routes; context renewal on a cold resume             | built         |
+| Configured remote skill sources: cheap change checks, shared parsing, files fetched on attach                                                       | built         |
+| Generic judges (System One, System Two, and the deterministic facts judge) with per-question routes; context renewal on a cold resume               | built         |
 
 ## Three planes
 
@@ -199,17 +199,17 @@ Effects are the host's actions, not capabilities' concepts. Core defines these,
 and no effect names the capability that asked, so a new capability needs no
 new effect and no adapter change:
 
-| Effect       | What the host does                                                                                                                                                                                                                     | Used by                                                |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| `permission` | answers the pending permission request: allow, deny, or ask with a message                                                                                                                                                             | permission contracts, the backstop                     |
-| `model`      | switches the model (with its thinking variant) and retries, or keeps it and applies its own retry policy                                                                                                                               | model router                                           |
-| `tools`      | hides or shows named tools in this context                                                                                                                                                                                             | tool exposure                                          |
-| `namespaces` | withholds or restores whole Code Mode namespaces in this session                                                                                                                                                                       | tool exposure (Code Mode trimming)                     |
-| `context`    | adds skills (the host resolves their bodies) and text to the conversation, at a `delivery`: `prompt` (with the user message being admitted), `steer` (the running turn), `resume` (wakes an idle agent), or `wait` (for the next turn) | skill exposure, tool exposure (Code Mode notes), rules |
-| `gate`       | delivers or withholds the integration event being gated                                                                                                                                                                                | event gate                                             |
-| `compact`    | compacts the context before the prompt being admitted, with the named model writing the summary; the agent keeps its own model                                                                                                         | model router (context renewal)                         |
-| `warm` | keeps the idle context's prompt cache warm: a transient request every so many seconds, at most so many times | model router (session warming) |
-| `renew_when_idle` | asks again whether to renew the context once its cache has expired, if the agent is still idle then or still waiting on its question to the user | model router (context renewal) |
+| Effect            | What the host does                                                                                                                                                                                                                     | Used by                                                |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `permission`      | answers the pending permission request: allow, deny, or ask with a message                                                                                                                                                             | permission contracts, the backstop                     |
+| `model`           | switches the model (with its thinking variant) and retries, or keeps it and applies its own retry policy                                                                                                                               | model router                                           |
+| `tools`           | hides or shows named tools in this context                                                                                                                                                                                             | tool exposure                                          |
+| `namespaces`      | withholds or restores whole Code Mode namespaces in this session                                                                                                                                                                       | tool exposure (Code Mode trimming)                     |
+| `context`         | adds skills (the host resolves their bodies) and text to the conversation, at a `delivery`: `prompt` (with the user message being admitted), `steer` (the running turn), `resume` (wakes an idle agent), or `wait` (for the next turn) | skill exposure, tool exposure (Code Mode notes), rules |
+| `gate`            | delivers or withholds the integration event being gated                                                                                                                                                                                | event gate                                             |
+| `compact`         | compacts the context before the prompt being admitted, with the named model writing the summary; the agent keeps its own model                                                                                                         | model router (context renewal)                         |
+| `warm`            | keeps the idle context's prompt cache warm: a transient request every so many seconds, at most so many times                                                                                                                           | model router (session warming)                         |
+| `renew_when_idle` | asks again whether to renew the context once its cache has expired, if the agent is still idle then or still waiting on its question to the user                                                                                       | model router (context renewal)                         |
 
 Every `context` delivery lands in history at the tail, so the cached prefix
 stays intact. Ephemeral context, appended to one request in the `context` hook,
@@ -276,7 +276,7 @@ come first in that prefix.
   `_` (`artifact` for `artifact_publish`). At a context's first user message,
   before any cache exists, the tool-exposure capability keeps a base set,
   OpenCode's built-in tools (read, edit, patch, write, shell, grep, glob,
-  question, subagent, webfetch, websearch) and `history_search` (override in
+  question, subagent, webfetch, websearch), `history_search` and `history_sql` (override in
   `tool-exposure.json` as `{"base": [...]}`), and asks one question per other
   group. A group is hidden
   only when System One is confident it is not needed (P ≤ 0.3, confidence
@@ -360,7 +360,7 @@ come first in that prefix.
 
 | Capability                  | Question                                                                                                                                                               | Triggered by                                                          | Effect                                               | Status |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------- | ------ |
-| Model router                | switch, and to which same-tier model, or stay? has the limit on the model left behind cleared? should a cheaper model summarize this cold context first? (facts judge)   | model usage-limit error; user message after a switch; context resumed | decision; compaction                                 | built  |
+| Model router                | switch, and to which same-tier model, or stay? has the limit on the model left behind cleared? should a cheaper model summarize this cold context first? (facts judge) | model usage-limit error; user message after a switch; context resumed | decision; compaction                                 | built  |
 | Permission / skill contract | each matching contract's typed question                                                                                                                                | permission request                                                    | decision                                             | built  |
 | Skill exposure              | does the request need each offered skill? (fan-out) is the agent using a generic approach where a skill fits?                                                          | user message; tool result and turn end; `ask_chauffeur`               | persistent                                           | built  |
 | Tool exposure               | will the task need this tool group? does the latest request need a hidden group now? which hidden groups and Code Mode namespaces cover the agent's request? (fan-out) | first user message of a context; later user messages; `ask_chauffeur` | tool set; Code Mode note                             | built  |
@@ -847,13 +847,13 @@ The adapter sends **Signals** and applies **Effects**; it holds no policy.
   unenhanced. The `context` hook never calls a model.
 - Hosts: designed for many, OpenCode first.
 
-| Method   | Purpose                                     |
-| -------- | ------------------------------------------- |
-| `signal` | report one observation, receive its effects |
-| `health` | readiness and the daemon's version (`{ "ok": true, "version": "0.1.0" }`) |
-| `rulebooks` | the rulebooks a host offers as commands in a workspace |
-| `texts` | the wording a host shows the agent (`{ "host": "opencode" }`) |
-| `shutdown` | stop once in-flight requests finish |
+| Method      | Purpose                                                                   |
+| ----------- | ------------------------------------------------------------------------- |
+| `signal`    | report one observation, receive its effects                               |
+| `health`    | readiness and the daemon's version (`{ "ok": true, "version": "0.1.0" }`) |
+| `rulebooks` | the rulebooks a host offers as commands in a workspace                    |
+| `texts`     | the wording a host shows the agent (`{ "host": "opencode" }`)             |
+| `shutdown`  | stop once in-flight requests finish                                       |
 
 **Startup.** The OpenCode plugin asks `health` when it loads. With no daemon
 answering, it starts one; with a daemon of another version, it sends
@@ -941,10 +941,10 @@ Installed as a package, it also registers the hand-over skills in
 | `capabilities/monitors`               | the `Monitors` trait and following the agent's own PRs, issues, and threads                                                                                                                                                                                |
 | `plugins/anthropic`, `plugins/openai` | providers for the model router, their tier tables in `skills/config/providers/`                                                                                                                                                                            |
 | `plugins/sourcefed`                   | sourcefed's monitors, through its daemon                                                                                                                                                                                                                   |
-| `judges/http`                         | Shared bounded System One HTTP transport, validation and recordings |
-| `judges/jev`                          | Jev provider defaults |
-| `judges/subq`                         | SubQ Snap provider defaults |
-| `judges/facts`                        | the facts judge: deterministic rules over a question's facts |
+| `judges/http`                         | Shared bounded System One HTTP transport, validation and recordings                                                                                                                                                                                        |
+| `judges/jev`                          | Jev provider defaults                                                                                                                                                                                                                                      |
+| `judges/subq`                         | SubQ Snap provider defaults                                                                                                                                                                                                                                |
+| `judges/facts`                        | the facts judge: deterministic rules over a question's facts                                                                                                                                                                                               |
 | `adapters/opencode`                   | signals in, effects out; an Effect plugin whose hooks share the plugin scope                                                                                                                                                                               |
 
 ## Failure and bounds
@@ -1030,24 +1030,24 @@ after it leaves the server registry. Project `.chauffeur/rules/`
 are read per signal already. The shipped defaults in `skills/config/` are
 compiled in and need a rebuild.
 
-| Variable                  | Default                                                      |
-| ------------------------- | ------------------------------------------------------------ |
-| `CHAUFFEUR_JUDGE`         | `jev`; also accepts `subq` or `glide`                       |
-| `CHAUFFEUR_JUDGE_FALLBACK` | unset; `jev`, `subq`, `glide`, or `none`                    |
-| `CHAUFFEUR_JUDGE_ESCALATE` | unset; a second judge for low-confidence answers           |
-| `CHAUFFEUR_JUDGE_ESCALATE_BELOW` | `0.6`; effective confidence below which answers escalate |
-| `CHAUFFEUR_JUDGE_REVIEW`  | unset; System Two profile for answers both judges doubt     |
-| `FASTINO_API_KEY`         | required when GLiDE is selected anywhere                     |
-| `TYPESAFE_API_KEY`        | required when Jev is selected as primary or fallback         |
-| `TYPESAFE_BASE_URL`       | `https://api.typesafe.ai`                                    |
-| `TYPESAFE_DEFAULT_MODEL`  | `jev-latest`                                                 |
-| `SUBQ_API_KEY`            | required when SubQ is selected as primary or fallback        |
-| `SUBQ_BASE_URL`           | `https://api.subq.ai`                                       |
-| `SUBQ_DEFAULT_MODEL`      | `subq-snap-preview`                                         |
-| `CHAUFFEUR_CONFIG_DIR`    | `~/.config/chauffeur`                                        |
-| `CHAUFFEUR_SKILLS_DIR`    | the plugin package's `skills/`, else `$CHAUFFEUR_CONFIG_DIR/skills` |
-| `CHAUFFEUR_STATE_DIR`     | `$XDG_STATE_HOME/chauffeur`, else `~/.local/state/chauffeur` |
-| `CHAUFFEUR_DAEMON_URL`    | `http://127.0.0.1:18790`                                     |
-| `CHAUFFEUR_DAEMON_TOKEN`  | unset                                                        |
-| `CHAUFFEUR_IDLE_STEERING` | `false`; `true` enables idle reminders in the daemon         |
-| `CHAUFFEUR_BIN`           | the plugin package's binary, else `chauffeur` on `PATH`      |
+| Variable                         | Default                                                             |
+| -------------------------------- | ------------------------------------------------------------------- |
+| `CHAUFFEUR_JUDGE`                | `jev`; also accepts `subq` or `glide`                               |
+| `CHAUFFEUR_JUDGE_FALLBACK`       | unset; `jev`, `subq`, `glide`, or `none`                            |
+| `CHAUFFEUR_JUDGE_ESCALATE`       | unset; a second judge for low-confidence answers                    |
+| `CHAUFFEUR_JUDGE_ESCALATE_BELOW` | `0.6`; effective confidence below which answers escalate            |
+| `CHAUFFEUR_JUDGE_REVIEW`         | unset; System Two profile for answers both judges doubt             |
+| `FASTINO_API_KEY`                | required when GLiDE is selected anywhere                            |
+| `TYPESAFE_API_KEY`               | required when Jev is selected as primary or fallback                |
+| `TYPESAFE_BASE_URL`              | `https://api.typesafe.ai`                                           |
+| `TYPESAFE_DEFAULT_MODEL`         | `jev-latest`                                                        |
+| `SUBQ_API_KEY`                   | required when SubQ is selected as primary or fallback               |
+| `SUBQ_BASE_URL`                  | `https://api.subq.ai`                                               |
+| `SUBQ_DEFAULT_MODEL`             | `subq-snap-preview`                                                 |
+| `CHAUFFEUR_CONFIG_DIR`           | `~/.config/chauffeur`                                               |
+| `CHAUFFEUR_SKILLS_DIR`           | the plugin package's `skills/`, else `$CHAUFFEUR_CONFIG_DIR/skills` |
+| `CHAUFFEUR_STATE_DIR`            | `$XDG_STATE_HOME/chauffeur`, else `~/.local/state/chauffeur`        |
+| `CHAUFFEUR_DAEMON_URL`           | `http://127.0.0.1:18790`                                            |
+| `CHAUFFEUR_DAEMON_TOKEN`         | unset                                                               |
+| `CHAUFFEUR_IDLE_STEERING`        | `false`; `true` enables idle reminders in the daemon                |
+| `CHAUFFEUR_BIN`                  | the plugin package's binary, else `chauffeur` on `PATH`             |

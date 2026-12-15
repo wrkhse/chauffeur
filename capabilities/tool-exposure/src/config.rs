@@ -299,6 +299,7 @@ mod tests {
                 "webfetch",
                 "websearch",
                 "history_search",
+                "history_sql",
             ]
         );
         assert_eq!(config.never_exposed, ["skill"]);

@@ -34,13 +34,13 @@ effects. A low answer under a rule's bar explains a rule that did not fire.
 
 ## Where things live
 
-| What | Where |
-|---|---|
-| Your overrides and personal rules | `~/.config/chauffeur/` (`rules/`, `<capability>.json`, `hosts/opencode.json`) |
-| Remote skill sources | `~/.config/chauffeur/skill-sources.json` |
-| Shipped rules, rulebooks, contracts, defaults | `skills/` in the repository, linked at `~/.config/chauffeur/skills` |
-| A project's own rules and rulebooks | `.chauffeur/rules/`, `.chauffeur/rulebooks/` in its worktree |
-| Session memory, audit log, skill cache | `~/.local/state/chauffeur/` |
+| What                                          | Where                                                                         |
+| --------------------------------------------- | ----------------------------------------------------------------------------- |
+| Your overrides and personal rules             | `~/.config/chauffeur/` (`rules/`, `<capability>.json`, `hosts/opencode.json`) |
+| Remote skill sources                          | `~/.config/chauffeur/skill-sources.json`                                      |
+| Shipped rules, rulebooks, contracts, defaults | `skills/` in the repository, linked at `~/.config/chauffeur/skills`           |
+| A project's own rules and rulebooks           | `.chauffeur/rules/`, `.chauffeur/rulebooks/` in its worktree                  |
+| Session memory, audit log, skill cache        | `~/.local/state/chauffeur/`                                                   |
 
 Edits to any of these reload within a second without a restart. A file that
 fails to load leaves the previous version running and logs why.
@@ -63,8 +63,9 @@ fails to load leaves the previous version running and logs why.
   the daemon with an error naming them.
 - **A tool must always be available:** put its exact ID in `base` in
   `tool-exposure.json`. This list replaces the shipped list, so keep the
-  existing base tools too. `history_search` belongs there: the agent may need
-  earlier decisions even when the first prompt does not mention history.
+  existing base tools too. `history_search` and `history_sql` belong there: the
+  agent may need earlier decisions even when the first prompt does not mention
+  history.
   The `opencode-agents` tools (`agents_spawn`, `agents_send`, `agents_read`,
   `agents_list`, `agents_stop`) reach the agent through Code Mode, so the
   `agents` namespace is in `code_mode.always` and an ongoing agent
