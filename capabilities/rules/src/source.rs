@@ -2,8 +2,9 @@
 //! modules (`skills/rules/` in this repo), and a project's `.chauffeur/rules/`,
 //! read from the workspace and its ancestors up to the Git root.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
 use chauffeur_core::read_files;
 
@@ -127,7 +128,7 @@ fn collect(
                 .file_name()
                 .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
 
-            source.and_then(|source| Rule::from_js(&name, &source))
+            source.and_then(|source| js_rule(&name, source))
         } else {
             Rule::from_json(&bytes)
         }
@@ -144,6 +145,36 @@ fn collect(
     }
 
     Ok(())
+}
+
+/// JavaScript rules already loaded, by file name and exact contents: project
+/// rules are read on every signal, and loading runs the module's top-level
+/// code, which may take up to its 50 ms deadline.
+static JS_RULES: LazyLock<Mutex<HashMap<(String, String), Rule>>> = LazyLock::new(Mutex::default);
+/// Cached rules kept at most; the cache empties when it would grow past.
+const MAX_CACHED: usize = 256;
+
+/// The rule a JavaScript file holds, from the cache when it is unchanged.
+fn js_rule(name: &str, source: String) -> Result<Rule, String> {
+    let key = (name.to_string(), source);
+
+    if let Some(rule) = JS_RULES
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&key).cloned())
+    {
+        return Ok(rule);
+    }
+
+    let rule = Rule::from_js(name, &key.1)?;
+    if let Ok(mut cache) = JS_RULES.lock() {
+        if cache.len() >= MAX_CACHED {
+            cache.clear();
+        }
+        cache.insert(key, rule.clone());
+    }
+
+    Ok(rule)
 }
 
 /// Files in `directory/.chauffeur/<folder>`. Symlinked directories are
@@ -168,4 +199,37 @@ fn project_files(
     }
 
     read_files(&folder, extensions, MAX_PROJECT_FILES, max_bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(text: &str) -> String {
+        format!(
+            r#"export default {{ schema_version: 2, id: "cached", name: "Cached", on: "turn_end", steps: [], then: {{ delivery: "resume", text: "{text}" }}, admit() {{ return true; }} }};"#
+        )
+    }
+
+    #[test]
+    fn an_unchanged_js_rule_is_loaded_once_and_a_changed_one_again() {
+        let first = js_rule("cache-test.js", rule("one")).unwrap();
+        let key = ("cache-test.js".to_string(), rule("one"));
+
+        assert!(JS_RULES.lock().unwrap().contains_key(&key));
+        assert_eq!(js_rule("cache-test.js", rule("one")).unwrap(), first);
+
+        let changed = js_rule("cache-test.js", rule("two")).unwrap();
+        assert_ne!(changed, first);
+        assert!(
+            JS_RULES
+                .lock()
+                .unwrap()
+                .contains_key(&("cache-test.js".to_string(), rule("two")))
+        );
+
+        // A broken file is never cached, and still fails.
+        assert!(js_rule("cache-test.js", "export default 1;".into()).is_err());
+        assert!(js_rule("cache-test.js", "export default 1;".into()).is_err());
+    }
 }
