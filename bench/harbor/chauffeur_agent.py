@@ -81,7 +81,15 @@ class ChauffeurOpenCode(OpenCodeV2):
             await environment.upload_file(PLUGIN_PACKAGE / name, f"{PLUGIN_UPLOAD}/{name}")
         await self.exec_as_root(
             environment,
-            command=f"mkdir -p {PREFIX} && tar -xzf /tmp/chauffeur.tar.gz -C {PREFIX} && rm /tmp/chauffeur.tar.gz",
+            # Extracted as root, so only plain files and folders inside PREFIX:
+            # no absolute or .. paths, no links.
+            command=(
+                "t=/tmp/chauffeur.tar.gz; "
+                "if tar -tzf $t | grep -qE '^/|(^|/)[.][.](/|$)' "
+                "|| tar -tvzf $t | grep -qvE '^[-d]'; then "
+                "echo 'chauffeur tarball holds an unsafe entry' >&2; exit 1; fi; "
+                f"mkdir -p {PREFIX} && tar -xzf $t --no-same-owner -C {PREFIX} && rm $t"
+            ),
         )
         config_dir = "/tmp/chauffeur-config"
         await self.exec_as_agent(environment, command=f"mkdir -p {config_dir} {shlex.quote(self._state_dir)}")
