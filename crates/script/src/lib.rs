@@ -19,8 +19,9 @@ const MEMORY_BYTES: usize = 16 * 1024 * 1024;
 const STACK_BYTES: usize = 512 * 1024;
 /// How long one call may run before it is stopped.
 const DEADLINE: Duration = Duration::from_millis(50);
-/// Wraps an object so reading a field it lacks throws.
-const STRICT: &str = "(object) => new Proxy(object, { get(target, key) { if (typeof key === 'string' && !(key in target)) throw new Error('no ' + key); return target[key]; } })";
+/// Wraps an object so reading a field it lacks throws; an inherited one such
+/// as `toString` is lacking too.
+const STRICT: &str = "(object) => new Proxy(object, { get(target, key) { if (typeof key === 'string' && !Object.prototype.hasOwnProperty.call(target, key)) throw new Error('no ' + key); return target[key]; } })";
 
 /// A checked script: its source, its data, and the names of its functions.
 #[derive(Clone, PartialEq, Eq)]
@@ -321,6 +322,23 @@ export default {
             json!(true)
         );
         let error = script.call_strict("f", &json!({ "b": 2 })).unwrap_err();
+        let inherited = Script::load(
+            "t.js",
+            "export default { f(x) { return typeof x.toString; } };",
+        )
+        .unwrap();
+        assert!(
+            inherited
+                .call_strict("f", &json!({}))
+                .unwrap_err()
+                .contains("no toString")
+        );
+        assert_eq!(
+            inherited
+                .call_strict("f", &json!({ "toString": 1 }))
+                .unwrap(),
+            json!("number")
+        );
         assert!(error.contains("no a"), "{error}");
     }
 

@@ -18,7 +18,7 @@
 //! shipped rules are compiled in (`skills/facts/`); yours, in a folder of
 //! `.js` files, replace one with the same ID or add more.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use chauffeur_core::{
@@ -44,7 +44,12 @@ const SHIPPED: &[(&str, &str)] = &[(
 #[derive(Clone, Debug, Default)]
 pub struct FactsJudge {
     rules: BTreeMap<String, Script>,
+    /// Errors already logged, so a rule failing on every question logs once.
+    logged: BTreeSet<String>,
 }
+
+/// Distinct errors logged at most; past it, failures go unlogged.
+const MAX_LOGGED: usize = 64;
 
 impl FactsJudge {
     /// The shipped rules, then each `*.js` in `directory` (none when it is
@@ -112,6 +117,13 @@ impl FactsJudge {
         Ok(())
     }
 
+    fn log(&mut self, message: String) {
+        if self.logged.len() < MAX_LOGGED && !self.logged.contains(&message) {
+            eprintln!("{message}");
+            self.logged.insert(message);
+        }
+    }
+
     /// Whether a rule answers question `id`.
     #[must_use]
     pub fn has(&self, id: &str) -> bool {
@@ -121,7 +133,7 @@ impl FactsJudge {
     /// A yes/no question's answer: certain either way. Other kinds, a
     /// question without a rule, and a rule that returns `null`, fails, or
     /// reads a fact the question lacks get none.
-    fn answer(&self, question: &Question) -> Option<Answer> {
+    fn answer(&mut self, question: &Question) -> Option<Answer> {
         if question.kind != QuestionKind::Noul {
             return None;
         }
@@ -132,14 +144,14 @@ impl FactsJudge {
             Ok(serde_json::Value::Bool(held)) => held,
             Ok(serde_json::Value::Null) => return None,
             Ok(other) => {
-                eprintln!(
+                self.log(format!(
                     "chauffeur: facts rule {}: {ANSWER} returned {other}, not a boolean",
                     question.id
-                );
+                ));
                 return None;
             }
             Err(error) => {
-                eprintln!("chauffeur: facts rule {}: {error}", question.id);
+                self.log(format!("chauffeur: facts rule {}: {error}", question.id));
                 return None;
             }
         };
