@@ -13,9 +13,12 @@ fn the_harbor_agents_environment_tests_pass() {
         .output()
         .expect("python3 runs");
 
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let report = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{report}");
+    // A discovery change that finds nothing would also succeed.
+    let ran: usize = report
+        .split_once("Ran ")
+        .and_then(|(_, rest)| rest.split_whitespace().next()?.parse().ok())
+        .unwrap_or(0);
+    assert!(ran > 0, "no tests ran: {report}");
 }

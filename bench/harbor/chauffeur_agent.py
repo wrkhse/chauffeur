@@ -104,7 +104,9 @@ class ChauffeurOpenCode(OpenCodeV2):
             command=(
                 f"{assignments} setsid nohup {PREFIX}/bin/chauffeur daemon --port {PORT} "
                 f"> {log} 2>&1 < /dev/null & "
-                f"for _ in $(seq {HEALTH_WAIT_SECONDS * 5}); do "
+                # A deadline, not a count: each probe may take up to a second.
+                f"end=$(( $(date +%s) + {HEALTH_WAIT_SECONDS} )); "
+                f"while [ $(date +%s) -lt $end ]; do "
                 f"node -e \"fetch('{URL}/rpc',{{method:'POST',headers:{{'content-type':'application/json'}},"
                 f"body:JSON.stringify({{id:1,method:'health',params:{{}}}}),signal:AbortSignal.timeout(1000)}})"
                 f".then(r=>process.exit(r.ok?0:1),()=>process.exit(1))\" && exit 0; sleep 0.2; done; "
