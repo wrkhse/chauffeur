@@ -34,12 +34,12 @@ const capabilities = Effect.gen(function* () {
   yield* installToolDescriptions
   yield* installHandoffSkills
   yield* installRemoteSkills
-
-  // Last, so the skills added above leave the host's list too.
-  if (!hostLoadsSkills()) yield* hideSkillList
   yield* installGate
   yield* installIdle
   yield* installRulebooks
+
+  // Last, so every skill added above leaves the host's list too.
+  if (!hostLoadsSkills()) yield* hideSkillList
 })
 
 /** The daemon's wording first, so every capability registers with it. */

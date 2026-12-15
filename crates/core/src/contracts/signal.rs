@@ -472,9 +472,10 @@ impl SignalKind {
                 tools,
                 code_mode,
                 ranking,
+                matched,
                 ..
             } => {
-                validate_ranking(ranking)?;
+                validate_ranking(ranking, *matched)?;
                 validate_agent_request(need, user_request, tools, code_mode)
             }
             SignalKind::ModelError {
@@ -611,13 +612,14 @@ fn validate_user_message(message: &SignalKind) -> Result<(), String> {
         code_mode,
         workspace,
         ranking,
+        matched,
         ..
     } = message
     else {
         return Ok(());
     };
 
-    validate_ranking(ranking)?;
+    validate_ranking(ranking, *matched)?;
     prompt_bounded(text, "text")?;
     bounded(workspace, "workspace")?;
     validate_code_mode(code_mode)?;
@@ -713,10 +715,16 @@ const fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 
-fn validate_ranking(ranking: &[String]) -> Result<(), String> {
+fn validate_ranking(ranking: &[String], matched: usize) -> Result<(), String> {
     if ranking.len() > MAX_CATALOG_ENTRIES {
         return Err(format!(
             "signal ranks more than {MAX_CATALOG_ENTRIES} skills"
+        ));
+    }
+    if matched > ranking.len() {
+        return Err(format!(
+            "signal matches {matched} skills but ranks {}",
+            ranking.len()
         ));
     }
 
@@ -821,6 +829,28 @@ mod tests {
                 host_decision: PermissionDecision::Allow,
             },
         }
+    }
+
+    #[test]
+    fn a_ranking_matches_no_more_skills_than_it_ranks() {
+        let request = |ranking: &[&str], matched: usize| Signal {
+            agent_id: "a".into(),
+            at: 1,
+            kind: SignalKind::AgentRequest {
+                need: "a way to post".into(),
+                user_request: String::new(),
+                tools: Vec::new(),
+                code_mode: Vec::new(),
+                ranking: ranking.iter().map(|id| (*id).to_string()).collect(),
+                matched,
+            },
+        };
+
+        assert_eq!(request(&["slack-cli", "jira-cli"], 2).validate(), Ok(()));
+        assert_eq!(
+            request(&["slack-cli"], 2).validate(),
+            Err("signal matches 2 skills but ranks 1".into())
+        );
     }
 
     #[test]
