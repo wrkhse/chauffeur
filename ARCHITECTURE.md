@@ -132,7 +132,8 @@ A judge is whatever answers what a capability asks:
 a ruling for each. System One and System Two are judges through
 `SystemOneJudge` and `SystemTwoJudge`; the facts judge (`judges/facts`) is
 plain code that answers a yes/no question from the facts it carries
-(`Question::facts`, named whole numbers) by a rule in `judge.json`. Each
+(`Question::facts`, named whole numbers) by its JavaScript rule
+(`skills/facts/`, and yours in `facts/`). Each
 question goes to `system_one` and each reasoning to `system_two` unless
 `judge.json`'s `routes` names another judge for its namespaced ID, so moving a
 question between a model and code is configuration, not a capability change.
@@ -748,7 +749,8 @@ the summary, and OpenCode's verbatim tail of at most 15k), so renewal saves
 money from about 40k up. The floor matches the smallest trigger Anthropic's
 own compaction accepts, and the ceiling keeps the summary request under
 100k tokens, where Claude Haiku 5.5's price rises fivefold.
-The shipped `judge.json` routes the question to the facts judge: renew when
+The shipped `judge.json` routes the question to the facts judge, whose
+`skills/facts/renew-context.js` renews when
 idle at least the cache lifetime and the context at least the budget. A yes
 is a `compact` effect. The adapter queues
 OpenCode's compaction ahead of the prompt (`session.compact`, which runs
@@ -948,7 +950,7 @@ Installed as a package, it also registers the hand-over skills in
 | `judges/http`                         | Shared bounded System One HTTP transport, validation and recordings |
 | `judges/jev`                          | Jev provider defaults |
 | `judges/subq`                         | SubQ Snap provider defaults |
-| `judges/facts`                        | the facts judge: deterministic rules over a question's facts |
+| `judges/facts`                        | the facts judge: JavaScript rules over a question's facts   |
 | `adapters/opencode`                   | signals in, effects out; an Effect plugin whose hooks share the plugin scope                                                                                                                                                                               |
 
 ## Failure and bounds

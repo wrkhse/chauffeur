@@ -19,6 +19,9 @@ const MEMORY_BYTES: usize = 16 * 1024 * 1024;
 const STACK_BYTES: usize = 512 * 1024;
 /// How long one call may run before it is stopped.
 const DEADLINE: Duration = Duration::from_millis(50);
+/// Wraps an object so reading a field it lacks throws; an inherited one such
+/// as `toString` is lacking too.
+const STRICT: &str = "(object) => new Proxy(object, { get(target, key) { if (typeof key === 'string' && !Object.prototype.hasOwnProperty.call(target, key)) throw new Error('no ' + key); return target[key]; } })";
 
 /// A checked script: its source, its data, and the names of its functions.
 #[derive(Clone, PartialEq, Eq)]
@@ -110,6 +113,28 @@ impl Script {
         name: &str,
         argument: &serde_json::Value,
     ) -> Result<serde_json::Value, String> {
+        self.invoke(name, argument, false)
+    }
+
+    /// [`call`](Self::call), where reading a field `argument` lacks throws
+    /// rather than giving `undefined`, so a missing fact fails the call.
+    ///
+    /// # Errors
+    /// As [`call`](Self::call), and a missing field read.
+    pub fn call_strict(
+        &self,
+        name: &str,
+        argument: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        self.invoke(name, argument, true)
+    }
+
+    fn invoke(
+        &self,
+        name: &str,
+        argument: &serde_json::Value,
+        strict: bool,
+    ) -> Result<serde_json::Value, String> {
         if !self.has(name) {
             return Err(format!("{}: no function {name}", self.name));
         }
@@ -117,9 +142,19 @@ impl Script {
         let argument = argument.to_string();
         let result = run(&self.name, &self.source, |ctx, export| {
             let function: Function = export.get(name).map_err(|error| error.to_string())?;
-            let argument = ctx
+            let mut argument = ctx
                 .json_parse(argument.as_str())
                 .map_err(|error| error.to_string())?;
+            if strict && argument.is_object() {
+                let guard: Function = ctx
+                    .eval(STRICT)
+                    .catch(ctx)
+                    .map_err(|error| error.to_string())?;
+                argument = guard
+                    .call((argument,))
+                    .catch(ctx)
+                    .map_err(|error| error.to_string())?;
+            }
             let value: Value = function
                 .call((argument,))
                 .catch(ctx)
@@ -275,6 +310,36 @@ export default {
         )
         .unwrap();
         assert!(hungry.call("f", &json!(null)).is_err());
+    }
+
+    #[test]
+    fn a_strict_call_fails_on_a_missing_field() {
+        let script = Script::load("s.js", "export default { f(x) { return x.a > 1; } };").unwrap();
+
+        assert_eq!(script.call("f", &json!({})).unwrap(), json!(false));
+        assert_eq!(
+            script.call_strict("f", &json!({ "a": 2 })).unwrap(),
+            json!(true)
+        );
+        let error = script.call_strict("f", &json!({ "b": 2 })).unwrap_err();
+        let inherited = Script::load(
+            "t.js",
+            "export default { f(x) { return typeof x.toString; } };",
+        )
+        .unwrap();
+        assert!(
+            inherited
+                .call_strict("f", &json!({}))
+                .unwrap_err()
+                .contains("no toString")
+        );
+        assert_eq!(
+            inherited
+                .call_strict("f", &json!({ "toString": 1 }))
+                .unwrap(),
+            json!("number")
+        );
+        assert!(error.contains("no a"), "{error}");
     }
 
     #[test]
