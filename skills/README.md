@@ -39,6 +39,26 @@ find, `~/.config/chauffeur/hosts/opencode.json`:
 { "ask_chauffeur": { "nothing_found": "Nothing extra for that: use the tools you have." } }
 ```
 
+Your backstop may be `backstop.js` instead (not both): its default export
+holds the same fields, and may add `check(facts)` for what a substring cannot
+say. It returns `"block"`, `"confirm"` or `null`, and runs after the lists on
+every permission request, with the request's `action`, `resources` (each
+`requested` and `resolved`), `request`, `workspace`, `user_requests` and
+`host_decision`. A check that throws, runs past 50 ms or returns anything else
+asks the user. For example, to block deleting any absolute path outside the
+workspace:
+
+```js
+export default {
+  check(facts) {
+    const command = facts.resources[0]?.requested ?? "";
+    const outside = /\brm\s+-\w*r\w*\s+\//.test(command)
+      && !command.includes(facts.workspace);
+    return outside ? "block" : null;
+  },
+};
+```
+
 Edits to your files reload within a second, and the OpenCode plugin picks up
 new host wording within five seconds, without a restart.
 

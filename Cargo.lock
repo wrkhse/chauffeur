@@ -258,6 +258,7 @@ dependencies = [
  "chauffeur-plugin-anthropic",
  "chauffeur-plugin-openai",
  "chauffeur-plugin-sourcefed",
+ "chauffeur-script",
  "reqwest",
  "serde",
  "serde_json",

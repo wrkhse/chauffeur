@@ -3,7 +3,9 @@
 //! pattern, and hands one matching a `confirm` pattern to the user. Patterns
 //! come from the shipped defaults (`skills/safety/backstop.json`), your
 //! `backstop.json`, which adds to or replaces them, and commands System One
-//! confidently judged irreversible.
+//! confidently judged irreversible. A host may add a [`Check`], code that
+//! blocks or confirms what a substring cannot express; a check that fails asks
+//! the user.
 
 use std::path::Path;
 
@@ -92,11 +94,29 @@ impl Messages {
     }
 }
 
+/// What a [`Check`] decides for a request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Checked {
+    Block,
+    Confirm,
+}
+
+/// Code that reads a permission request (its action, resources, request,
+/// workspace, user requests and host decision) and blocks it, confirms it, or
+/// leaves it (`None`). An error asks the user.
+pub type Check = Box<dyn Fn(&serde_json::Value) -> Result<Option<Checked>, String> + Send + Sync>;
+
+/// What a block or confirm by a [`Check`] names in place of a pattern.
+pub const CHECK: &str = "backstop.js";
+/// What a confirm names when the check failed.
+pub const CHECK_FAILED: &str = "backstop.js, which failed";
+
 pub struct Backstop {
     patterns: Vec<String>,
     confirm: Vec<String>,
     learned: Vec<String>,
     messages: Messages,
+    check: Option<Check>,
 }
 
 impl Backstop {
@@ -123,6 +143,7 @@ impl Backstop {
             confirm: bounded(confirm)?,
             learned: Vec::new(),
             messages: Messages::resolved(config.texts, defaults.texts)?,
+            check: None,
         })
     }
 
@@ -149,6 +170,13 @@ impl Backstop {
             })
             .take(MAX_LEARNED)
             .collect();
+        self
+    }
+
+    /// Code that runs after the patterns, on every permission request.
+    #[must_use]
+    pub fn with_check(mut self, check: Check) -> Self {
+        self.check = Some(check);
         self
     }
 
@@ -183,6 +211,7 @@ impl Backstop {
             .chain(&self.learned)
             .find(|pattern| matches(&facts, pattern, is_rooted(pattern)))
             .map(String::as_str)
+            .or_else(|| (self.checked(signal) == Ok(Some(Checked::Block))).then_some(CHECK))
     }
 
     /// The confirm pattern a permission request matches, if any.
@@ -194,6 +223,47 @@ impl Backstop {
             .iter()
             .find(|pattern| matches(&facts, pattern, true))
             .map(String::as_str)
+            .or_else(|| match self.checked(signal) {
+                Ok(Some(Checked::Confirm)) => Some(CHECK),
+                Ok(_) => None,
+                Err(error) => {
+                    eprintln!("chauffeur: {CHECK}: {error}");
+                    Some(CHECK_FAILED)
+                }
+            })
+    }
+
+    /// The check's decision for a permission request; none without a check.
+    fn checked(&self, signal: &Signal) -> Result<Option<Checked>, String> {
+        let Some(check) = &self.check else {
+            return Ok(None);
+        };
+        let SignalKind::PermissionRequest {
+            action,
+            resources,
+            request,
+            workspace,
+            user_requests,
+            host_decision,
+        } = &signal.kind
+        else {
+            return Ok(None);
+        };
+
+        check(&serde_json::json!({
+            "action": action,
+            "resources": resources
+                .iter()
+                .map(|resource| serde_json::json!({
+                    "requested": resource.requested,
+                    "resolved": resource.resolved,
+                }))
+                .collect::<Vec<_>>(),
+            "request": request,
+            "workspace": workspace,
+            "user_requests": user_requests,
+            "host_decision": host_decision,
+        }))
     }
 
     /// The denial for a request `pattern` vetoed.

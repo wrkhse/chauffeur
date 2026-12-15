@@ -17,8 +17,8 @@ use chauffeur_capability_skill_exposure::{SkillExposure, SkillExposureConfig};
 use chauffeur_capability_skill_review::{SkillReview, SkillReviewConfig};
 use chauffeur_capability_tool_exposure::{ToolExposure, ToolExposureConfig};
 use chauffeur_core::{
-    Backstop, Capability, Engine, Judging, LearnedShapes, LearningConfig, RedactionConfig,
-    Redactor, Reloading, SituationTexts, Watch, load_config,
+    Capability, Engine, Judging, LearnedShapes, LearningConfig, RedactionConfig, Redactor,
+    Reloading, SituationTexts, Watch, load_config,
 };
 use chauffeur_plugin_anthropic::AnthropicProvider;
 use chauffeur_plugin_openai::OpenAiProvider;
@@ -310,7 +310,7 @@ fn build_engine(
         &options.disabled,
     )?;
 
-    let backstop = Backstop::load(&options.config_dir.join("backstop.json"))?;
+    let backstop = crate::backstop::load(&options.config_dir)?;
     let redaction_path = options.config_dir.join("redaction.json");
     let config: RedactionConfig = load_config(&redaction_path)?;
     let redactor = Redactor::new(config, learned_shapes)
