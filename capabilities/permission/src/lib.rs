@@ -22,8 +22,8 @@ pub const ID: &str = "permission";
 /// The host event every permission request arrives as.
 pub const EVENT: &str = "permission.evaluate";
 const MAX_COOLDOWNS: usize = 4_096;
-/// Runs waiting on Jev whose code decisions are kept; past this they are
-/// dropped, and a dropped run's contracts decide again when it resumes.
+/// Runs waiting on Jev whose code decisions are kept; past this the oldest
+/// is dropped, and its contracts decide again when it resumes.
 const MAX_RUNS: usize = 1_024;
 
 /// What each JavaScript contract's `decide` settled for one request, by
@@ -211,8 +211,11 @@ impl Capability for Permission {
             };
         }
 
-        if self.decisions.len() >= MAX_RUNS {
-            self.decisions.clear();
+        // Run IDs only grow, so the smallest is the oldest.
+        if self.decisions.len() >= MAX_RUNS
+            && let Some(oldest) = self.decisions.keys().min().copied()
+        {
+            self.decisions.remove(&oldest);
         }
         self.decisions.insert(run, decisions);
 
@@ -498,6 +501,17 @@ mod tests {
             )),
             "{effects:?}"
         );
+
+        // At the cap only the oldest run's decisions go.
+        let mut full = Permission::new(vec![guard()]);
+        for id in 0..MAX_RUNS as u64 {
+            full.decisions.insert(RunId(id + 10), Decisions::new());
+        }
+        let _ = full.start(RunId(5_000), &Situation::default(), &shell());
+        assert_eq!(full.decisions.len(), MAX_RUNS);
+        assert!(!full.decisions.contains_key(&RunId(10)));
+        assert!(full.decisions.contains_key(&RunId(11)));
+        assert!(full.decisions.contains_key(&RunId(5_000)));
 
         // A cancelled run forgets its decisions too.
         let _ = permission.start(RunId(8), &Situation::default(), &shell());
