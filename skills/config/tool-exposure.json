@@ -11,7 +11,8 @@
     "subagent",
     "webfetch",
     "websearch",
-    "history_search"
+    "history_search",
+    "history_sql"
   ],
   "never_exposed": ["skill"],
   "hide": { "at": 0.3, "confidence": 0.4 },
@@ -20,7 +21,10 @@
   "listed_tools": 6,
   "recovery_candidates": 4,
   "request": { "grants": 2, "closest": 2, "closest_at": 0.3 },
-  "code_mode": { "trim": false, "always": ["context7", "jina", "opencode", "agents"] },
+  "code_mode": {
+    "trim": false,
+    "always": ["context7", "jina", "opencode", "agents"]
+  },
   "texts": {
     "listed_tool": "{tool} ({description})",
     "more_tools": "and {count} more",

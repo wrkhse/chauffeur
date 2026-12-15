@@ -206,8 +206,17 @@ fn the_first_message_asks_once_per_group_of_non_base_tools() {
 }
 
 #[test]
-fn history_search_is_always_available_even_when_other_history_tools_are_not_needed() {
-    let signal = message(true, &["read", "history_search", "history_other", "skill"]);
+fn history_search_and_sql_are_always_available_even_when_other_history_tools_are_not_needed() {
+    let signal = message(
+        true,
+        &[
+            "read",
+            "history_search",
+            "history_sql",
+            "history_other",
+            "skill",
+        ],
+    );
 
     assert_eq!(
         asked(&exposure().plan(&Situation::default(), &signal)),
@@ -220,7 +229,7 @@ fn history_search_is_always_available_even_when_other_history_tools_are_not_need
     assert_eq!(
         exposure().plan(
             &Situation::default(),
-            &message(true, &["read", "history_search"])
+            &message(true, &["read", "history_search", "history_sql"])
         ),
         Plan::Skip
     );
