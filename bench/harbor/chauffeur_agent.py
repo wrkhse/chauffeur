@@ -15,12 +15,10 @@ Agent kwargs (`--ak`):
   disable   comma-separated capabilities to leave out (CHAUFFEUR_DISABLE)
   chauffeur_config  host folder of Chauffeur config overrides for this variant
   daemon_env        JSON object of extra environment for the daemon, such as
-                    {"CHAUFFEUR_SKILL_PICK": "top3"}
+                    {"RUST_LOG": "debug"}
 """
 
-import json
 import os
-import re
 import shlex
 from pathlib import Path
 from typing import Any, override
@@ -30,6 +28,8 @@ from pydantic import Field
 from harbor.agents.installed.opencode_v2 import OpenCodeV2, OpenCodeV2Options
 from harbor.environments.base import BaseEnvironment
 
+from agent_env import daemon_env, forwarded_env, parse_daemon_env
+
 PREFIX = "/opt/chauffeur"
 PORT = 47100
 URL = f"http://127.0.0.1:{PORT}"
@@ -38,8 +38,6 @@ URL = f"http://127.0.0.1:{PORT}"
 PLUGIN_PACKAGE = Path(__file__).resolve().parents[2] / "adapters" / "opencode"
 PLUGIN_UPLOAD = "/tmp/chauffeur-plugin"
 HEALTH_WAIT_SECONDS = 30
-# The judges' credentials, read from Harbor's own environment.
-JUDGE_ENV = ("TYPESAFE_", "SUBQ_", "FASTINO_")
 
 
 class ChauffeurOpenCodeOptions(OpenCodeV2Options):
@@ -59,13 +57,7 @@ class ChauffeurOpenCode(OpenCodeV2):
         self._tarball = Path(options.tarball).expanduser().resolve() if options.tarball else None
         self._disable = options.disable
         self._overrides = Path(options.chauffeur_config).expanduser().resolve() if options.chauffeur_config else None
-        raw = options.daemon_env
-        self._daemon_env = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
-        # Names go into a shell assignment unquoted, so only plain names pass.
-        for name in self._daemon_env:
-            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
-                raise ValueError(f"daemon_env: {name!r} is not an environment variable name")
-        self._daemon_env = {name: str(value) for name, value in self._daemon_env.items()}
+        self._daemon_env = parse_daemon_env(options.daemon_env)
 
     @staticmethod
     @override
@@ -95,17 +87,17 @@ class ChauffeurOpenCode(OpenCodeV2):
         if self._overrides is not None:
             await environment.upload_dir(self._overrides, config_dir)
 
-        # The variant's own settings first: the folders the trial collects and
-        # sourcefed staying off are not the variant's to change.
-        daemon_env = {
-            **self._daemon_env,
-            "CHAUFFEUR_STATE_DIR": self._state_dir,
-            "CHAUFFEUR_CONFIG_DIR": config_dir,
-            "CHAUFFEUR_SKILLS_DIR": f"{PREFIX}/share/chauffeur/skills",
-            "CHAUFFEUR_DISABLE": self._disable,
-            "CHAUFFEUR_SOURCEFED": "off",
-        }
-        assignments = " ".join(f"{name}={shlex.quote(value)}" for name, value in daemon_env.items())
+        env = daemon_env(
+            self._daemon_env,
+            {
+                "CHAUFFEUR_STATE_DIR": self._state_dir,
+                "CHAUFFEUR_CONFIG_DIR": config_dir,
+                "CHAUFFEUR_SKILLS_DIR": f"{PREFIX}/share/chauffeur/skills",
+                "CHAUFFEUR_DISABLE": self._disable,
+                "CHAUFFEUR_SOURCEFED": "off",
+            },
+        )
+        assignments = " ".join(f"{name}={shlex.quote(value)}" for name, value in env.items())
         log = shlex.quote(f"{self._state_dir}/daemon.log")
         await self.exec_as_agent(
             environment,
@@ -118,16 +110,8 @@ class ChauffeurOpenCode(OpenCodeV2):
                 f".then(r=>process.exit(r.ok?0:1),()=>process.exit(1))\" && exit 0; sleep 0.2; done; "
                 f"cat {log}; exit 1"
             ),
-            env=self._forwarded_env(),
+            env=forwarded_env(os.environ, self._extra_env),
         )
-
-    def _forwarded_env(self) -> dict[str, str]:
-        """The judges' credentials from Harbor's own environment, so no secret
-        goes on a command line, then judge and Chauffeur settings from the
-        agent's env (--ae), which win."""
-        host = {name: value for name, value in os.environ.items() if name.startswith(JUDGE_ENV)}
-        extra = {name: value for name, value in self._extra_env.items() if name.startswith((*JUDGE_ENV, "CHAUFFEUR_"))}
-        return {**host, **extra}
 
     @override
     def _runtime_env(self) -> dict[str, str]:
