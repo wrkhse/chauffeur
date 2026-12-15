@@ -1,0 +1,387 @@
+//! Variants compared in Harbor: every task once per variant per round, rounds
+//! interleaving the variants, with a cost estimate before anything runs and a
+//! spending cap checked before each job; then the paired report.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::compare::{self, Prices, Sample};
+use crate::harbor::{self, JobExtras, Trial};
+use crate::inputs::{self, Setup, Task, Variant};
+use crate::stats::{mean_f64, to_f64};
+
+/// The Harbor agent: OpenCode V2 with Chauffeur, from `harbor/`.
+const AGENT: &str = "chauffeur_agent:ChauffeurOpenCode";
+/// Host variables the daemon's judges read, forwarded into each trial.
+const JUDGE_ENV: &[&str] = &["TYPESAFE_", "SUBQ_", "FASTINO_"];
+
+/// What `harbor-run` compares, and how.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Options {
+    pub tasks: Option<Vec<String>>,
+    pub variants: Option<Vec<String>>,
+    /// Rounds: each task runs this many times per variant.
+    pub trials: usize,
+    pub model: String,
+    pub parallel: usize,
+    pub out: PathBuf,
+    pub harbor: String,
+    /// The Linux release tarball from `harbor/build.sh`.
+    pub tarball: Option<PathBuf>,
+    /// Stop before a job that would take spending past this.
+    pub max_usd: Option<f64>,
+    pub dry_run: bool,
+    /// A finished Harbor job or `harbor-run` folder to estimate from.
+    pub estimate_from: Option<PathBuf>,
+    pub prices: Prices,
+}
+
+/// `plan.json`: what was asked and the jobs that finished.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Plan {
+    pub model: String,
+    pub tasks: Vec<String>,
+    pub variants: Vec<String>,
+    pub trials: usize,
+    pub jobs: Vec<Job>,
+    /// Why the run stopped early, if it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
+}
+
+/// One finished Harbor job: one variant, one round, every task.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Job {
+    pub variant: String,
+    pub round: usize,
+    pub name: String,
+}
+
+/// The order jobs run in: round by round, each round starting one variant
+/// later, so a slow hour or a provider's bad minute is shared out.
+#[must_use]
+pub fn schedule(variants: &[String], trials: usize) -> Vec<Job> {
+    (0..trials)
+        .flat_map(|round| {
+            (0..variants.len()).map(move |at| {
+                let variant = &variants[(at + round) % variants.len()];
+
+                Job {
+                    variant: variant.clone(),
+                    round,
+                    name: format!("{variant}-r{round}"),
+                }
+            })
+        })
+        .collect()
+}
+
+/// A per-trial estimate from earlier trials.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Estimate {
+    pub trials: usize,
+    pub cost: Option<f64>,
+    pub seconds: Option<f64>,
+}
+
+/// Mean cost and agent time per trial over every trial `result.json` under
+/// `dir`.
+///
+/// # Errors
+/// An unreadable folder, or one with no trials.
+pub fn estimate(dir: &Path, prices: Prices) -> Result<Estimate, String> {
+    let trials = trials_under(dir)?;
+    if trials.is_empty() {
+        return Err(format!("no Harbor trials under {}", dir.display()));
+    }
+    let costs: Vec<f64> = trials
+        .iter()
+        .filter_map(|t| prices.cost(&t.usage))
+        .collect();
+    let seconds: Vec<f64> = trials.iter().filter_map(|t| t.agent_seconds).collect();
+
+    Ok(Estimate {
+        trials: trials.len(),
+        cost: (!costs.is_empty()).then(|| mean_f64(&costs)),
+        seconds: (!seconds.is_empty()).then(|| mean_f64(&seconds)),
+    })
+}
+
+fn trials_under(dir: &Path) -> Result<Vec<Trial>, String> {
+    let mut found = harbor::read_job(dir).unwrap_or_default();
+    let entries =
+        std::fs::read_dir(dir).map_err(|error| format!("read {}: {error}", dir.display()))?;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() && !path.join("result.json").is_file() {
+            found.extend(trials_under(&path)?);
+        }
+    }
+
+    Ok(found)
+}
+
+/// What a run would do and cost, as `--dry-run` prints it.
+#[must_use]
+pub fn describe(plan: &Plan, options: &Options, estimate: Option<&Estimate>) -> String {
+    let trials = plan.tasks.len() * plan.variants.len() * plan.trials;
+    let mut out = format!(
+        "{} tasks x {} variants ({}) x {} rounds = {trials} trials in {} Harbor jobs, model {}, {} at once\n",
+        plan.tasks.len(),
+        plan.variants.len(),
+        plan.variants.join(", "),
+        plan.trials,
+        plan.variants.len() * plan.trials,
+        plan.model,
+        options.parallel,
+    );
+    let total = to_f64(trials as u64);
+
+    match estimate {
+        None => out.push_str(
+            "no estimate: run a pilot (--trials 1 --tasks one-task) and pass its folder as --estimate-from\n",
+        ),
+        Some(estimate) => {
+            let _ = write!(out, "estimate from {} earlier trials: ", estimate.trials);
+            match estimate.cost {
+                Some(cost) => {
+                    let _ = write!(out, "${cost:.4} per trial, about ${:.2} in all", cost * total);
+                }
+                None => out.push_str("cost unknown (no cost reported; give --price-in and --price-out)"),
+            }
+            if let Some(seconds) = estimate.seconds {
+                let hours = seconds * total / to_f64(options.parallel.max(1) as u64) / 3600.0;
+                let _ = write!(out, "; {seconds:.0} s of agent time per trial, about {hours:.1} h of agent time at {} at once", options.parallel);
+            }
+            out.push('\n');
+        }
+    }
+    match options.max_usd {
+        Some(cap) => {
+            let _ = writeln!(
+                out,
+                "cap: ${cap:.2}; the run stops before a job that would pass it"
+            );
+        }
+        None => out.push_str("no cap: a real run needs --max-usd\n"),
+    }
+
+    out
+}
+
+/// Run the plan's jobs under `options.out`, writing `plan.json` after each,
+/// then the report. Returns the report's path.
+///
+/// # Errors
+/// No cap, a Chauffeur variant without a tarball, a failing export or Harbor
+/// job, or trials whose cost cannot be known while a cap is set.
+pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
+    let (tasks, variants) = select(root, options)?;
+    let mut plan = Plan {
+        model: options.model.clone(),
+        tasks: tasks.iter().map(|task| task.id.clone()).collect(),
+        variants: variants.iter().map(|variant| variant.id.clone()).collect(),
+        trials: options.trials,
+        jobs: Vec::new(),
+        stopped: None,
+    };
+    let estimate = options
+        .estimate_from
+        .as_deref()
+        .map(|dir| estimate(dir, options.prices))
+        .transpose()?;
+
+    if options.dry_run {
+        print!("{}", describe(&plan, options, estimate.as_ref()));
+        return Ok(options.out.clone());
+    }
+    let cap = options
+        .max_usd
+        .ok_or("a run spends money: give --max-usd (see --dry-run for an estimate)")?;
+    if variants
+        .iter()
+        .any(|v| matches!(v.setup, Setup::Chauffeur { .. }))
+        && options.tarball.is_none()
+    {
+        return Err("Chauffeur variants need --tarball (bench/harbor/build.sh)".into());
+    }
+
+    let dir = &options.out;
+    harbor::export(&tasks, &dir.join("tasks"))?;
+    let mut spent = 0.0;
+    let mut per_job = estimate
+        .as_ref()
+        .and_then(|estimate| estimate.cost)
+        .map(|cost| cost * to_f64(tasks.len() as u64));
+
+    for job in schedule(&plan.variants, plan.trials) {
+        if let Some(next) = per_job.filter(|next| spent + next > cap) {
+            plan.stopped = Some(format!(
+                "spent ${spent:.2}; the next job, about ${next:.2}, would pass the ${cap:.2} cap"
+            ));
+            break;
+        }
+        let variant = variants
+            .iter()
+            .find(|v| v.id == job.variant)
+            .ok_or("unknown variant")?;
+        let extras = extras(root, variant, options);
+        let trials = harbor::run_job(
+            &options.harbor,
+            &dir.join("tasks"),
+            AGENT,
+            &dir.join("jobs"),
+            &job.name,
+            options.parallel,
+            &extras,
+        )?;
+        let mut cost = 0.0;
+        for trial in &trials {
+            let reported = trial.usage.input_tokens.is_some() || trial.usage.cost_usd.is_some();
+            match options.prices.cost(&trial.usage) {
+                Some(value) => cost += value,
+                None if reported => {
+                    return Err(format!(
+                        "{}: {} reported tokens but no cost; give --price-in and --price-out so the cap holds",
+                        job.name, trial.task
+                    ));
+                }
+                None => {}
+            }
+        }
+        spent += cost;
+        plan.jobs.push(job);
+        let done = to_f64(plan.jobs.len() as u64);
+        per_job = Some(per_job.map_or(cost, |before| before.max(spent / done)));
+        write_plan(dir, &plan)?;
+        eprintln!(
+            "{}: ${cost:.4}, ${spent:.2} spent of ${cap:.2}",
+            plan.jobs.last().map_or("", |j| j.name.as_str())
+        );
+    }
+    write_plan(dir, &plan)?;
+
+    report(dir, None, options.prices)
+}
+
+fn select(root: &Path, options: &Options) -> Result<(Vec<Task>, Vec<Variant>), String> {
+    let tasks = inputs::select(
+        &inputs::load_tasks(root)?,
+        options.tasks.as_deref(),
+        |task: &Task| &task.id,
+        "task",
+    )?;
+    let variants = inputs::select(
+        &inputs::load_variants(root)?,
+        options.variants.as_deref(),
+        |variant: &Variant| &variant.id,
+        "variant",
+    )?;
+
+    Ok((tasks, variants))
+}
+
+/// Harbor's model and agent options for one variant.
+#[must_use]
+pub fn extras(root: &Path, variant: &Variant, options: &Options) -> JobExtras {
+    let mut args = vec!["-m".to_string(), options.model.clone()];
+    let mut option = |text: String| {
+        args.push("--ak".into());
+        args.push(text);
+    };
+
+    if let (Setup::Chauffeur { disable }, Some(tarball)) = (&variant.setup, &options.tarball) {
+        option(format!("tarball={}", tarball.display()));
+        if !disable.is_empty() {
+            option(format!("disable={}", disable.join(",")));
+        }
+        if let Some(config) = &variant.config {
+            option(format!("chauffeur_config={}", root.join(config).display()));
+        }
+    }
+    let forwarded = std::env::vars()
+        .filter(|(name, _)| JUDGE_ENV.iter().any(|prefix| name.starts_with(prefix)));
+    for (name, value) in variant.env.clone().into_iter().chain(forwarded) {
+        args.push("--ae".into());
+        args.push(format!("{name}={value}"));
+    }
+
+    JobExtras {
+        args,
+        env: vec![(
+            "PYTHONPATH".into(),
+            root.join("harbor").display().to_string(),
+        )],
+    }
+}
+
+fn write_plan(dir: &Path, plan: &Plan) -> Result<(), String> {
+    let path = dir.join("plan.json");
+    let text = serde_json::to_string_pretty(plan).map_err(|error| error.to_string())?;
+
+    std::fs::write(&path, text).map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+/// Rebuild `dir/report.md` from `plan.json` and the jobs' trials: each variant,
+/// then `compare`'s pair, or every variant against the first.
+///
+/// # Errors
+/// A missing or malformed plan or job.
+pub fn report(
+    dir: &Path,
+    compare: Option<(&str, &str)>,
+    prices: Prices,
+) -> Result<PathBuf, String> {
+    let path = dir.join("plan.json");
+    let plan: Plan = serde_json::from_str(
+        &std::fs::read_to_string(&path)
+            .map_err(|error| format!("read {}: {error}", path.display()))?,
+    )
+    .map_err(|error| format!("parse {}: {error}", path.display()))?;
+    let mut samples = Vec::new();
+
+    for job in &plan.jobs {
+        for trial in harbor::read_job(&dir.join("jobs").join(&job.name))? {
+            samples.push(Sample {
+                variant: job.variant.clone(),
+                round: job.round,
+                trial,
+            });
+        }
+    }
+    let pairs: Vec<(String, String)> = match compare {
+        Some((a, b)) => vec![(a.into(), b.into())],
+        None => plan
+            .variants
+            .iter()
+            .skip(1)
+            .map(|b| (plan.variants[0].clone(), b.clone()))
+            .collect(),
+    };
+    let comparisons: Vec<_> = pairs
+        .iter()
+        .map(|(a, b)| compare::compare(&samples, a, b, prices))
+        .collect();
+    let mut text = format!(
+        "# Harbor comparison\n\nModel {}; {} tasks; {} of {} rounds run.\n",
+        plan.model,
+        plan.tasks.len(),
+        plan.jobs.iter().map(|job| job.round + 1).max().unwrap_or(0),
+        plan.trials
+    );
+    if let Some(stopped) = &plan.stopped {
+        let _ = writeln!(text, "\nStopped early: {stopped}.");
+    }
+    text.push('\n');
+    text.push_str(&compare::render(
+        &compare::summarize(&samples, &plan.variants, prices),
+        &comparisons,
+    ));
+    let out = dir.join("report.md");
+    std::fs::write(&out, text).map_err(|error| format!("write {}: {error}", out.display()))?;
+
+    Ok(out)
+}

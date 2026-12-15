@@ -214,6 +214,14 @@ fn write_script(path: &Path, text: &str) -> Result<(), String> {
         .map_err(|error| format!("chmod {}: {error}", path.display()))
 }
 
+/// More for one `harbor run`: arguments (model, agent options) and
+/// environment (such as `PYTHONPATH` for a custom agent).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JobExtras {
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
 /// One Harbor trial as its `result.json` reports it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trial {
@@ -223,6 +231,19 @@ pub struct Trial {
     pub reward: Option<f64>,
     /// The exception that ended the trial, if any.
     pub exception: Option<String>,
+    /// Tokens and cost as the agent reported them, when it did.
+    pub usage: Usage,
+    /// Seconds from the agent's start to its end.
+    pub agent_seconds: Option<f64>,
+}
+
+/// A trial's model usage; each field is missing when the agent did not report it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Usage {
+    pub input_tokens: Option<u64>,
+    pub cache_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cost_usd: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -230,6 +251,22 @@ struct RawTrial {
     task_name: String,
     verifier_result: Option<RawVerifier>,
     exception_info: Option<RawException>,
+    agent_result: Option<RawAgent>,
+    agent_execution: Option<RawSpan>,
+}
+
+#[derive(Deserialize)]
+struct RawAgent {
+    n_input_tokens: Option<u64>,
+    n_cache_tokens: Option<u64>,
+    n_output_tokens: Option<u64>,
+    cost_usd: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct RawSpan {
+    started_at: Option<String>,
+    finished_at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -243,7 +280,8 @@ struct RawException {
 }
 
 /// Run `harbor run` with `agent` over every task in `tasks`, as job `name`
-/// under `jobs`, and read its trials.
+/// under `jobs`, with `job`'s extra arguments and environment, and read its
+/// trials.
 ///
 /// # Errors
 /// Harbor missing or failing, or a trial result that cannot be read.
@@ -254,6 +292,7 @@ pub fn run_job(
     jobs: &Path,
     name: &str,
     parallel: usize,
+    job: &JobExtras,
 ) -> Result<Vec<Trial>, String> {
     let log = jobs.join(format!("{name}.log"));
     std::fs::create_dir_all(jobs).map_err(|error| format!("create {}: {error}", jobs.display()))?;
@@ -277,6 +316,8 @@ pub fn run_job(
             "-o",
         ])
         .arg(jobs)
+        .args(&job.args)
+        .envs(job.env.iter().map(|(name, value)| (name, value)))
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err)
@@ -327,11 +368,45 @@ pub fn read_job(job: &Path) -> Result<Vec<Trial>, String> {
                 .and_then(|verifier| verifier.rewards)
                 .and_then(|rewards| rewards.get("reward").copied()),
             exception: raw.exception_info.map(|info| info.exception_type),
+            usage: raw.agent_result.map_or_else(Usage::default, |agent| Usage {
+                input_tokens: agent.n_input_tokens,
+                cache_tokens: agent.n_cache_tokens,
+                output_tokens: agent.n_output_tokens,
+                cost_usd: agent.cost_usd,
+            }),
+            agent_seconds: raw.agent_execution.and_then(|span| {
+                Some(seconds(span.finished_at.as_deref()?)? - seconds(span.started_at.as_deref()?)?)
+            }),
         });
     }
     trials.sort_by(|a, b| a.task.cmp(&b.task));
 
     Ok(trials)
+}
+
+/// Seconds since the Unix epoch of a UTC timestamp as Harbor writes it,
+/// `2026-12-15T08:00:56.035493Z`.
+#[must_use]
+pub fn seconds(stamp: &str) -> Option<f64> {
+    let (date, time) = stamp.trim_end_matches('Z').split_once('T')?;
+    let mut date = date.splitn(3, '-').map(str::parse::<i64>);
+    let (year, month, day) = (date.next()?.ok()?, date.next()?.ok()?, date.next()?.ok()?);
+    let mut time = time.splitn(3, ':');
+    let hours: i64 = time.next()?.parse().ok()?;
+    let minutes: i64 = time.next()?.parse().ok()?;
+    let rest: f64 = time.next()?.parse().ok()?;
+
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let of_era = year - era * 400;
+    let of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let of_cycle = of_era * 365 + of_era / 4 - of_era / 100 + of_year;
+    let days = era * 146_097 + of_cycle - 719_468;
+    let whole = days * 86_400 + hours * 3_600 + minutes * 60;
+
+    #[allow(clippy::cast_precision_loss, reason = "seconds since 1970 fit in 2^53")]
+    Some(whole as f64 + rest)
 }
 
 /// `verify` in Harbor: export the tasks to `scratch`, then Harbor's `nop` agent
@@ -349,8 +424,24 @@ pub fn verify(
     let jobs = scratch.join("jobs");
     fsutil::remove_dir_if_exists(scratch)?;
     export(tasks, &dir)?;
-    let unsolved = run_job(harbor, &dir, "nop", &jobs, "nop", parallel)?;
-    let solved = run_job(harbor, &dir, "oracle", &jobs, "oracle", parallel)?;
+    let unsolved = run_job(
+        harbor,
+        &dir,
+        "nop",
+        &jobs,
+        "nop",
+        parallel,
+        &JobExtras::default(),
+    )?;
+    let solved = run_job(
+        harbor,
+        &dir,
+        "oracle",
+        &jobs,
+        "oracle",
+        parallel,
+        &JobExtras::default(),
+    )?;
 
     Ok(tasks
         .iter()

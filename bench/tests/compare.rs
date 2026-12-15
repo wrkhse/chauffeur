@@ -1,0 +1,248 @@
+//! Harbor comparisons: the statistics, the pairing, the schedule, the cost
+//! estimate and the report.
+
+use std::path::{Path, PathBuf};
+
+use chauffeur_bench::compare::{self, Prices, Sample};
+use chauffeur_bench::harbor::{self, Trial, Usage};
+use chauffeur_bench::harbor_run::{self, Job, Plan};
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-3
+}
+
+fn trial(task: &str, reward: Option<f64>, cost: f64, seconds: f64) -> Trial {
+    Trial {
+        task: task.into(),
+        reward,
+        exception: None,
+        usage: Usage {
+            input_tokens: Some(1000),
+            cache_tokens: None,
+            output_tokens: Some(100),
+            cost_usd: Some(cost),
+        },
+        agent_seconds: Some(seconds),
+    }
+}
+
+fn sample(variant: &str, round: usize, trial: Trial) -> Sample {
+    Sample {
+        variant: variant.into(),
+        round,
+        trial,
+    }
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("chauffeur-bench-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn wilson_matches_the_textbook_interval() {
+    let ci = compare::wilson(8, 10).unwrap();
+    assert!(close(ci.low, 0.490) && close(ci.high, 0.943), "{ci:?}");
+
+    let all = compare::wilson(10, 10).unwrap();
+    assert!(close(all.high, 1.0) && close(all.low, 0.722), "{all:?}");
+    assert_eq!(compare::wilson(0, 0), None);
+}
+
+#[test]
+fn mcnemar_is_the_exact_binomial_test_on_discordant_pairs() {
+    assert!(close(compare::mcnemar(0, 6), 0.03125));
+    assert!(close(compare::mcnemar(1, 5), 0.21875));
+    assert!(close(compare::mcnemar(5, 1), 0.21875));
+    assert!(close(compare::mcnemar(3, 3), 1.0));
+    assert!(close(compare::mcnemar(0, 0), 1.0));
+}
+
+#[test]
+fn the_bootstrap_brackets_the_mean_and_repeats() {
+    let values: Vec<f64> = (0..40).map(|i| f64::from(i % 5) + 1.0).collect();
+    let ci = compare::bootstrap_mean(&values).unwrap();
+
+    assert!(ci.low < 3.0 && 3.0 < ci.high, "{ci:?}");
+    assert!(ci.excludes_zero());
+    assert_eq!(compare::bootstrap_mean(&values), Some(ci));
+    assert_eq!(compare::bootstrap_mean(&[1.0]), None);
+}
+
+#[test]
+fn trials_pair_by_task_and_round_and_broken_ones_drop_out() {
+    let mut samples = Vec::new();
+    for round in 0..3 {
+        for task in ["a", "b", "c"] {
+            samples.push(sample("base", round, trial(task, Some(0.0), 0.02, 30.0)));
+            samples.push(sample("full", round, trial(task, Some(1.0), 0.01, 20.0)));
+        }
+    }
+    // A broken trial has no reward, so its pair is left out.
+    samples.push(sample("base", 3, trial("a", None, 0.0, 1.0)));
+    samples.push(sample("full", 3, trial("a", Some(1.0), 0.01, 20.0)));
+
+    let c = compare::compare(&samples, "base", "full", Prices::default());
+
+    assert_eq!(
+        (c.pairs, c.both, c.only_a, c.only_b, c.neither),
+        (9, 0, 0, 9, 0)
+    );
+    assert!(close(c.pass_difference(), 1.0));
+    assert!(c.p < 0.01);
+    let cost = c.cost.unwrap();
+    assert!(close(cost.mean, -0.01) && cost.interval.unwrap().excludes_zero());
+    assert!(close(c.seconds.unwrap().mean, -10.0));
+
+    let summaries =
+        compare::summarize(&samples, &["base".into(), "full".into()], Prices::default());
+    assert_eq!(
+        (
+            summaries[0].trials,
+            summaries[0].passed,
+            summaries[0].broken
+        ),
+        (10, 0, 1)
+    );
+    assert_eq!((summaries[1].trials, summaries[1].passed), (10, 10));
+}
+
+#[test]
+fn prices_cost_tokens_only_when_the_agent_gave_no_cost() {
+    let prices = Prices {
+        input: 1.0,
+        cache: 0.1,
+        output: 10.0,
+    };
+    let usage = Usage {
+        input_tokens: Some(1_000_000),
+        cache_tokens: Some(500_000),
+        output_tokens: Some(100_000),
+        cost_usd: None,
+    };
+
+    assert!(close(prices.cost(&usage).unwrap(), 0.5 + 0.05 + 1.0));
+    assert_eq!(Prices::default().cost(&usage), None);
+    let reported = Usage {
+        cost_usd: Some(0.2),
+        ..usage
+    };
+    assert_eq!(Prices::default().cost(&reported), Some(0.2));
+}
+
+#[test]
+fn rounds_rotate_which_variant_goes_first() {
+    let jobs = harbor_run::schedule(&["a".into(), "b".into(), "c".into()], 2);
+    let names: Vec<&str> = jobs.iter().map(|job| job.name.as_str()).collect();
+
+    assert_eq!(names, ["a-r0", "b-r0", "c-r0", "b-r1", "c-r1", "a-r1"]);
+}
+
+fn write_job(dir: &Path, name: &str, trials: &[(&str, f64, f64)]) {
+    for (task, reward, cost) in trials {
+        let trial = dir.join("jobs").join(name).join(format!("{task}__x"));
+        std::fs::create_dir_all(&trial).unwrap();
+        std::fs::write(
+            trial.join("result.json"),
+            format!(
+                r#"{{"task_name":"chauffeur-bench/{task}","verifier_result":{{"rewards":{{"reward":{reward}}}}},"exception_info":null,"agent_result":{{"n_input_tokens":5000,"n_cache_tokens":0,"n_output_tokens":300,"cost_usd":{cost}}},"agent_execution":{{"started_at":"2026-12-15T08:00:00Z","finished_at":"2026-12-15T08:01:00Z"}}}}"#
+            ),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn a_finished_run_reports_each_variant_and_the_paired_comparison() {
+    let dir = scratch("harbor-report");
+    let plan = Plan {
+        model: "opencode-go/muse-ember-1.1-free".into(),
+        tasks: vec!["a".into(), "b".into()],
+        variants: vec!["base".into(), "full".into()],
+        trials: 2,
+        jobs: harbor_run::schedule(&["base".into(), "full".into()], 2),
+        stopped: None,
+    };
+    std::fs::write(dir.join("plan.json"), serde_json::to_string(&plan).unwrap()).unwrap();
+    for Job { variant, name, .. } in &plan.jobs {
+        let reward = if variant == "full" { 1.0 } else { 0.0 };
+        write_job(&dir, name, &[("a", reward, 0.01), ("b", 1.0, 0.02)]);
+    }
+
+    let report =
+        std::fs::read_to_string(harbor_run::report(&dir, None, Prices::default()).unwrap())
+            .unwrap();
+
+    assert!(report.contains("| base | 4 | 2 | 50% ("), "{report}");
+    assert!(report.contains("| full | 4 | 4 | 100% ("), "{report}");
+    assert!(report.contains("## full vs base"), "{report}");
+    assert!(report.contains("4 task-and-round pairs both scored: both passed 2, only base 0, only full 2, neither 0."), "{report}");
+    assert!(report.contains("McNemar p = 0.500"), "{report}");
+
+    let estimate = harbor_run::estimate(&dir, Prices::default()).unwrap();
+    assert_eq!(estimate.trials, 8);
+    assert!(close(estimate.cost.unwrap(), 0.015));
+    assert!(close(estimate.seconds.unwrap(), 60.0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_dry_run_states_the_trials_and_the_cost_and_a_run_needs_a_cap() {
+    let options = harbor_run::Options {
+        tasks: None,
+        variants: None,
+        trials: 3,
+        model: "m".into(),
+        parallel: 4,
+        out: scratch("harbor-dry"),
+        harbor: "harbor".into(),
+        tarball: None,
+        max_usd: None,
+        dry_run: false,
+        estimate_from: None,
+        prices: Prices::default(),
+    };
+    let plan = Plan {
+        model: "m".into(),
+        tasks: (0..15).map(|i| format!("t{i}")).collect(),
+        variants: vec!["base".into(), "full".into()],
+        trials: 3,
+        ..Plan::default()
+    };
+    let estimate = harbor_run::Estimate {
+        trials: 5,
+        cost: Some(0.02),
+        seconds: Some(90.0),
+    };
+
+    let text = harbor_run::describe(&plan, &options, Some(&estimate));
+    assert!(
+        text.starts_with(
+            "15 tasks x 2 variants (base, full) x 3 rounds = 90 trials in 6 Harbor jobs"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("$0.0200 per trial, about $1.80 in all"),
+        "{text}"
+    );
+    assert!(
+        text.contains("no cap: a real run needs --max-usd"),
+        "{text}"
+    );
+    assert!(harbor_run::describe(&plan, &options, None).contains("no estimate"));
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let error = harbor_run::run(root, &options).unwrap_err();
+    assert!(error.contains("--max-usd"), "{error}");
+    let capped = harbor_run::Options {
+        max_usd: Some(1.0),
+        variants: Some(vec!["base".into(), "full".into()]),
+        ..options
+    };
+    let error = harbor_run::run(root, &capped).unwrap_err();
+    assert!(error.contains("--tarball"), "{error}");
+    let _ = harbor::read_job;
+}

@@ -103,7 +103,7 @@ fn a_job_folder_reads_as_trials() {
     for (trial, body) in [
         (
             "a__1",
-            r#"{"task_name":"chauffeur-bench/a","verifier_result":{"rewards":{"reward":1.0}},"exception_info":null}"#,
+            r#"{"task_name":"chauffeur-bench/a","verifier_result":{"rewards":{"reward":1.0}},"exception_info":null,"agent_result":{"n_input_tokens":1200,"n_cache_tokens":200,"n_output_tokens":80,"cost_usd":0.01},"agent_execution":{"started_at":"2026-12-15T08:00:56.5Z","finished_at":"2026-12-15T08:01:08.5Z"}}"#,
         ),
         (
             "b__2",
@@ -118,6 +118,10 @@ fn a_job_folder_reads_as_trials() {
 
     assert_eq!(trials[0].task, "a");
     assert_eq!(trials[0].reward, Some(1.0));
+    assert_eq!(trials[0].usage.input_tokens, Some(1200));
+    assert_eq!(trials[0].usage.cost_usd, Some(0.01));
+    assert_eq!(trials[0].agent_seconds, Some(12.0));
     assert_eq!(trials[1].exception.as_deref(), Some("AgentTimeoutError"));
+    assert_eq!(trials[1].agent_seconds, None);
     let _ = std::fs::remove_dir_all(&job);
 }
