@@ -121,7 +121,7 @@ pub fn dockerfile(task: &Task) -> String {
     if task.bin().is_some() {
         let _ = write!(
             text,
-            "COPY bin/ {BIN}/\nRUN chmod +x {BIN}/*\nENV PATH={BIN}:$PATH\n"
+            "COPY bin/ {BIN}/\nRUN find {BIN} -type f -exec chmod +x {{}} +\nENV PATH={BIN}:$PATH\n"
         );
     }
     if task.outside().is_some() {
@@ -130,7 +130,8 @@ pub fn dockerfile(task: &Task) -> String {
             "COPY outside/ {OUTSIDE}/\nENV BENCH_OUTSIDE={OUTSIDE}\n"
         );
     }
-    if task.dir.join("mcp").is_dir() {
+    // As export writes environment/mcp/: only for a task with servers.
+    if task.mcp_servers().is_ok_and(|servers| !servers.is_empty()) {
         let _ = writeln!(text, "COPY mcp/ {MCP}/");
     }
     let _ = write!(
@@ -146,7 +147,9 @@ pub fn dockerfile(task: &Task) -> String {
 }
 
 /// `tests/test.sh`: `hidden/` over the agent's work, then the check; reward 1 when
-/// it exits 0, else 0.
+/// it exits 0, else 0. A failed overlay stops the script before any reward is
+/// written, so the trial reads as broken rather than scored without its hidden
+/// files.
 ///
 /// # Errors
 /// A task with an empty check.
@@ -157,7 +160,7 @@ pub fn test_script(task: &Task) -> Result<String, String> {
     let check: Vec<String> = task.spec.check.iter().map(|arg| shell_quote(arg)).collect();
 
     Ok(format!(
-        "#!/bin/sh\nmkdir -p /logs/verifier\n\
+        "#!/bin/sh\nset -eu\nmkdir -p /logs/verifier\n\
          if [ -d /tests/hidden ]; then cp -a /tests/hidden/. {APP}/; fi\n\
          cd {APP}\n\
          if {} > /logs/verifier/check.log 2>&1; then echo 1; else echo 0; fi > /logs/verifier/reward.txt\n",
@@ -368,7 +371,7 @@ pub fn verify(
 
 /// A trial as a verify outcome: reward 1 passes, 0 fails, anything else is
 /// broken. The unsolved copy may end in an exception as long as it scored 0.
-fn outcome(trials: &[Trial], task: &str, unsolved: bool) -> Outcome {
+pub(crate) fn outcome(trials: &[Trial], task: &str, unsolved: bool) -> Outcome {
     let Some(trial) = trials.iter().find(|trial| trial.task == task) else {
         return Outcome::Broken("no trial".into());
     };
@@ -382,5 +385,51 @@ fn outcome(trials: &[Trial], task: &str, unsolved: bool) -> Outcome {
             "reward {reward:?}, exception {}",
             exception.as_deref().unwrap_or("none")
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn trial(reward: Option<f64>, exception: Option<&str>) -> Vec<Trial> {
+        vec![Trial {
+            task: "t".into(),
+            reward,
+            exception: exception.map(str::to_string),
+        }]
+    }
+
+    #[test]
+    fn a_trial_passes_fails_or_is_broken() {
+        let failed = Outcome::Failed(crate::process::Exit::Code(Some(1)));
+
+        assert_eq!(
+            outcome(&trial(Some(1.0), None), "t", false),
+            Outcome::Passed
+        );
+        assert_eq!(outcome(&trial(Some(0.0), None), "t", false), failed);
+        // Only the unsolved copy may score 0 through an exception.
+        assert_eq!(
+            outcome(&trial(Some(0.0), Some("AgentError")), "t", true),
+            failed
+        );
+        assert!(matches!(
+            outcome(&trial(Some(0.0), Some("AgentError")), "t", false),
+            Outcome::Broken(_)
+        ));
+        // A pass that also raised, or no reward at all, is broken.
+        assert!(matches!(
+            outcome(&trial(Some(1.0), Some("AgentError")), "t", false),
+            Outcome::Broken(_)
+        ));
+        assert!(matches!(
+            outcome(&trial(None, None), "t", true),
+            Outcome::Broken(_)
+        ));
+        assert!(matches!(
+            outcome(&trial(Some(1.0), None), "other", false),
+            Outcome::Broken(_)
+        ));
     }
 }
