@@ -271,7 +271,7 @@ name = "chauffeur-judge-facts"
 version = "0.1.0"
 dependencies = [
  "chauffeur-core",
- "serde",
+ "chauffeur-script",
  "serde_json",
 ]
 
