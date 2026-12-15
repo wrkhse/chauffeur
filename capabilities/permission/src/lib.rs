@@ -22,7 +22,8 @@ pub const ID: &str = "permission";
 /// The host event every permission request arrives as.
 pub const EVENT: &str = "permission.evaluate";
 const MAX_COOLDOWNS: usize = 4_096;
-/// Runs waiting on Jev whose code decisions are kept; more are dropped.
+/// Runs waiting on Jev whose code decisions are kept; past this they are
+/// dropped, and a dropped run's contracts decide again when it resumes.
 const MAX_RUNS: usize = 1_024;
 
 /// What each JavaScript contract's `decide` settled for one request, by
@@ -108,16 +109,13 @@ impl Permission {
             } else if self.cooling(&signal.agent_id, skill, signal.at) {
                 outcomes.push(&skill.outcomes.cooldown);
             } else {
-                // A script contract without a decision from start (a run
-                // resumed after a restart) fails rather than run decide again.
+                // A decision start made holds. One that is gone (a run resumed
+                // after a restart, or dropped at the cap) is made again: a
+                // judge failure in its place could lose a deny the code settled.
                 let decision = decisions
                     .get(&id)
                     .copied()
-                    .unwrap_or(if skill.script.is_some() {
-                        Err(())
-                    } else {
-                        Ok(None)
-                    });
+                    .unwrap_or_else(|| decided(skill, &signal.kind));
                 outcomes.push(match decision {
                     Ok(Some(branch)) => outcome(skill, branch),
                     Ok(None) => judged(skill, judgment),
@@ -414,6 +412,11 @@ mod tests {
 
     /// The shipped write guard with a `decide` that leaves every request to Jev.
     fn guard() -> Skill {
+        guard_deciding("null")
+    }
+
+    /// The shipped write guard whose `decide` returns `answer`.
+    fn guard_deciding(answer: &str) -> Skill {
         let folder =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/permission");
         let shipped = load_skills(&folder)
@@ -422,7 +425,7 @@ mod tests {
             .find(|skill| skill.identity.id == "shell-file-write-guard")
             .unwrap();
         let fields = serde_json::to_string(&shipped).unwrap();
-        let source = format!("const c = {fields}; c.decide = () => null; export default c;");
+        let source = format!("const c = {fields}; c.decide = () => {answer}; export default c;");
 
         Skill::from_js("guard.js", &source).unwrap()
     }
@@ -476,6 +479,25 @@ mod tests {
 
         assert!(effects.is_empty(), "{effects:?}");
         assert!(permission.decisions.is_empty());
+
+        // A run whose decisions are gone (a restart, or the cap) decides again
+        // rather than fail: the guard's deny holds.
+        let mut restarted = Permission::new(vec![guard_deciding(r#""positive""#)]);
+        let PipeStep::Done(effects) =
+            restarted.resume(RunId(9), &shell(), &Round::answers(Some(&[])), 1)
+        else {
+            panic!("one round");
+        };
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                Effect::Permission {
+                    decision: PermissionDecision::Deny,
+                    ..
+                }
+            )),
+            "{effects:?}"
+        );
 
         // A cancelled run forgets its decisions too.
         let _ = permission.start(RunId(8), &Situation::default(), &shell());
