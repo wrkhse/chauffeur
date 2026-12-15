@@ -86,6 +86,7 @@ fn the_test_script_scores_the_check() {
     let script = harbor::test_script(&task("fix-failing-test")).unwrap();
 
     assert!(script.contains("cp -a /tests/hidden/. /app/"), "{script}");
+    assert!(script.starts_with("#!/bin/sh\nset -eu\n"), "{script}");
     assert!(
         script.contains("if 'python3' '-m' 'unittest' '-q' >"),
         "{script}"
