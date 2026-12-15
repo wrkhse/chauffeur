@@ -1,6 +1,6 @@
 //! The wording permission adds around each contract's question, shipped in
 //! `skills/config/permission.json` and overlaid by your `permission.json`.
-//! The contracts in `skills/permission/*.json` keep their own question text.
+//! The contracts in `skills/permission/` keep their own question text.
 
 use std::path::Path;
 

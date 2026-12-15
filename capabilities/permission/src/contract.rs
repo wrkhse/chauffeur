@@ -1,4 +1,7 @@
-//! Strict JSON skill contracts: the permission capability's configuration.
+//! Strict skill contracts, the permission capability's configuration: JSON
+//! files, or JavaScript modules whose default export holds the same fields
+//! and may add `decide(facts)`, code that settles a request's branch without
+//! asking the judge.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -6,6 +9,7 @@ use std::io::Read;
 use std::path::Path;
 
 use chauffeur_core::{Answer, AnswerValue, PermissionDecision};
+use chauffeur_script::Script;
 use serde::{Deserialize, Serialize};
 
 pub const MAX_SKILL_BYTES: usize = 65_536;
@@ -138,7 +142,13 @@ pub struct Skill {
     pub decision: DecisionQuestion,
     pub outcomes: SkillOutcomes,
     pub cooldown_seconds: u64,
+    /// A JavaScript contract's module, when it has `decide`.
+    #[serde(skip)]
+    pub script: Option<Script>,
 }
+
+/// The function a JavaScript contract may define.
+pub const DECIDE: &str = "decide";
 
 /// Map a typed answer to the contract's branch. Confidence below the
 /// contract's floor makes the branch uncertain.
@@ -235,6 +245,63 @@ impl Skill {
         Ok(skill)
     }
 
+    /// A JavaScript contract: its module's default export holds a contract's
+    /// fields, and may define `decide(facts)`, which returns the request's
+    /// branch (`"positive"`, `"negative"` or `"uncertain"`) to settle it without
+    /// a question, or `null` to ask the judge as usual.
+    ///
+    /// # Errors
+    /// The module's errors, a function other than `decide`, or an invalid
+    /// contract.
+    pub fn from_js(name: &str, source: &str) -> Result<Self, String> {
+        if source.len() > MAX_SKILL_BYTES {
+            return Err(format!("skill file exceeds {MAX_SKILL_BYTES} bytes"));
+        }
+
+        let script = Script::load(name, source)?;
+        let mut skill: Self = serde_json::from_value(script.data().clone())
+            .map_err(|error| format!("invalid skill: {error}"))?;
+
+        if let Some(other) = script
+            .functions()
+            .iter()
+            .find(|function| *function != DECIDE)
+        {
+            return Err(format!(
+                "{}: only {DECIDE} may be a function, not {other}",
+                skill.identity.id
+            ));
+        }
+        skill.script = script.has(DECIDE).then_some(script);
+        skill.validate()?;
+
+        Ok(skill)
+    }
+
+    /// The branch `decide` settles for `facts`: none when the contract has no
+    /// code or the code leaves it to the judge.
+    ///
+    /// # Errors
+    /// `decide` threw, ran too long, or returned something other than a
+    /// branch or `null`.
+    pub fn decide(&self, facts: &serde_json::Value) -> Result<Option<Branch>, String> {
+        let Some(script) = &self.script else {
+            return Ok(None);
+        };
+
+        match script.call(DECIDE, facts)? {
+            serde_json::Value::Null => Ok(None),
+            value => serde_json::from_value::<Branch>(value.clone())
+                .map(Some)
+                .map_err(|_| {
+                    format!(
+                        "{}: {DECIDE} returned {value}, not positive, negative, uncertain or null",
+                        self.identity.id
+                    )
+                }),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.schema_version != 1 {
             return Err(format!(
@@ -304,6 +371,17 @@ pub fn load_skill(path: &Path) -> Result<Skill, String> {
         ));
     }
 
+    if path.extension().is_some_and(|extension| extension == "js") {
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let source =
+            String::from_utf8(source).map_err(|error| format!("{}: {error}", path.display()))?;
+
+        return Skill::from_js(&name, &source)
+            .map_err(|error| format!("{}: {error}", path.display()));
+    }
+
     Skill::from_json(&source).map_err(|error| format!("{}: {error}", path.display()))
 }
 
@@ -330,11 +408,11 @@ pub fn load_skills(directory: &Path) -> Result<Vec<Skill>, String> {
             && entry
                 .path()
                 .extension()
-                .is_some_and(|extension| extension == "json")
+                .is_some_and(|extension| extension == "json" || extension == "js")
         {
             if paths.len() == MAX_SKILLS {
                 return Err(format!(
-                    "skills directory contains more than {MAX_SKILLS} JSON files"
+                    "skills directory contains more than {MAX_SKILLS} contracts"
                 ));
             }
 
