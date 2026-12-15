@@ -17,6 +17,11 @@ class DaemonEnv(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_daemon_env("[1]")
 
+    def test_a_variant_cannot_set_a_judge_credential(self):
+        for name in ("TYPESAFE_API_KEY", "SUBQ_API_KEY", "FASTINO_API_KEY"):
+            with self.assertRaises(ValueError, msg=name):
+                parse_daemon_env({name: "x"})
+
     def test_the_fixed_settings_win_over_the_variant(self):
         env = daemon_env({"CHAUFFEUR_STATE_DIR": "/elsewhere", "RUST_LOG": "debug"}, {"CHAUFFEUR_STATE_DIR": "/logs/agent/chauffeur"})
         self.assertEqual(env, {"CHAUFFEUR_STATE_DIR": "/logs/agent/chauffeur", "RUST_LOG": "debug"})
