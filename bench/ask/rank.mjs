@@ -47,14 +47,9 @@ const stem = (word) => {
 }
 const stemmed = (text) => words(text).map(stem)
 
-/** As the daemon stems (crates/daemon/src/lexical.rs): also without a final "e" or a doubled final consonant. */
-const trim = (root) => {
-  const last = root.at(-1)
-  const doubled = last === root.at(-2) && /[b-df-hj-kmnp-rt-z]/.test(last ?? "")
-
-  return root.length > 3 && (last === "e" || doubled) ? root.slice(0, -1) : root
-}
-const daemonStemmed = (text) => words(text).map((word) => trim(stem(word)))
+// The daemon stems with Snowball English (Porter2) plus irregular and short
+// forms; its own numbers on these sets come from `cargo test -p
+// chauffeur-daemon lexical` (crates/daemon/src/lexical.rs).
 
 /** Okapi BM25 over the skills' ID and description; `nameWeight` repeats the ID's words. */
 function bm25({ k1 = 1.2, b = 0.75, tokens = words, nameWeight = 1 } = {}) {
@@ -101,7 +96,7 @@ for (const test of cases) {
 }
 
 const lexical = bm25()
-const variants = { "bm25+stem": bm25({ tokens: stemmed }), "bm25 daemon": bm25({ tokens: daemonStemmed }) }
+const variants = { "bm25+stem": bm25({ tokens: stemmed }) }
 const bm25Times = cases.map((test) => {
   const started = performance.now()
 
@@ -111,7 +106,7 @@ const bm25Times = cases.map((test) => {
 })
 const median = (times) => times.toSorted((a, b) => a - b)[Math.floor(times.length / 2)]
 const p90 = (times) => times.toSorted((a, b) => a - b)[Math.floor(times.length * 0.9)]
-const methods = { embeddings: [], bm25: [], "bm25+stem": [], "bm25 daemon": [], fused: [] }
+const methods = { embeddings: [], bm25: [], "bm25+stem": [], fused: [] }
 
 for (const [index, test] of cases.entries()) {
   const semantic = order(skillVectors.map((vector) => cosine(queryVectors[index], vector)))
