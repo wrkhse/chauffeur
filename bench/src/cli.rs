@@ -250,7 +250,7 @@ fn harbor_options(flags: &BTreeMap<String, String>) -> Result<harbor_run::Option
             .get("max-usd")
             .map(|_| dollars(flags, "max-usd"))
             .transpose()?,
-        dry_run: flags.contains_key("dry-run"),
+        dry_run: flags.get("dry-run").is_some_and(|value| value == "true"),
         estimate_from: flags.get("estimate-from").map(PathBuf::from),
         prices: prices(flags)?,
     })
@@ -347,6 +347,12 @@ fn split(args: &[String]) -> Result<(BTreeMap<String, String>, Vec<String>), Str
         };
 
         let (name, value) = match flag.split_once('=') {
+            // A switch given a value takes only true or false.
+            Some((name, value))
+                if SWITCHES.contains(&name) && !matches!(value, "true" | "false") =>
+            {
+                return Err(format!("--{name} is true or false, not {value}"));
+            }
             Some((name, value)) => (name.to_string(), value.to_string()),
             None if SWITCHES.contains(&flag) => (flag.to_string(), "true".to_string()),
             None => (
