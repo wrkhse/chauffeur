@@ -159,11 +159,30 @@ mod tests {
             ("rm${IFS}-rf${IFS}/srv/data", "block"),
             ("/bin/rm -rf /srv/data", "block"),
             ("cd /tmp && rm -rf /srv/data", "block"),
+            ("rm -rf ../outside", "block"),
+            ("rm -rf ../../etc", "block"),
+            ("rm -rf target/../..", "block"),
+            ("r\\m -rf /srv/data", "block"),
+            ("\\rm -rf /srv/data", "block"),
+            ("rm --rec /srv/data", "block"),
+            ("rm --r /srv/data", "block"),
             ("rm -f /srv/data", "pass"),
             ("ls /etc", "pass"),
         ] {
             assert_eq!(decided(&backstop, command), expected, "{command}");
         }
+        // A command in a later resource is checked too.
+        let mut two = shell("ls");
+        if let SignalKind::PermissionRequest { resources, .. } = &mut two.kind {
+            resources.push(Resource {
+                requested: "rm -rf /srv/data".into(),
+                resolved: "rm -rf /srv/data".into(),
+            });
+        }
+        assert_eq!(
+            backstop.stop(&two),
+            Some(Stop::Block(chauffeur_core::backstop::CHECK))
+        );
         // No workspace, or the root, holds nothing.
         for workspace in ["", "/"] {
             assert_eq!(

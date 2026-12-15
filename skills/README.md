@@ -55,28 +55,37 @@ every permission request, with the request's `action`, `resources` (each
 `requested` and `resolved`), `request`, `workspace`, `user_requests` and
 `host_decision`. A check that throws, runs past 50 ms or returns anything else
 asks the user. For example, [`backstop-example.js`](backstop-example.js) blocks a recursive
-`rm` (`-r`, `-R`, `-f -r` or `--recursive`) naming any absolute or home path outside
-the workspace (a sibling such as `/work/app-evil` or a path through `..`
-included); with no workspace, or `/`, every such path is outside:
+`rm` (`-r`, `-R`, `-f -r` or `--recursive`, however spelled) naming any absolute
+or home path outside the workspace, or any path through `..` (a sibling such
+as `/work/app-evil`, or `../outside`); with no workspace, or `/`, every such path
+is outside:
 
 ```js
 export default {
   check(facts) {
-    // ${IFS} works as a space in a shell, so it splits words here too.
-    const command = (facts.resources[0]?.requested ?? "").replace(/\$\{?IFS\}?/g, " ");
+    // Every resource, with ${IFS} as a space and backslashes dropped, as the
+    // shell reads them.
+    const command = facts.resources
+      .map((resource) => resource.requested)
+      .join(" ; ")
+      .replace(/\$\{?IFS\}?/g, " ")
+      .replace(/\\/g, "");
     const words = command
       .split(/[\s;&|()]+/)
       .map((word) => word.replace(/^["']|["']$/g, ""))
       .filter(Boolean);
     const rm = words.some((word) => /(^|\/)rm$/.test(word));
-    const recursive = words.some((word) => /^-[a-zA-Z]*[rR]/.test(word) || word === "--recursive");
+    // -r, -R, -fr, or --recursive shortened as far as --r.
+    const recursive = words.some(
+      (word) => /^-[a-zA-Z]*[rR]/.test(word) || (word.length > 2 && "--recursive".startsWith(word)),
+    );
     if (!rm || !recursive) return null;
     // A workspace of "" or "/" holds nothing: every absolute path is outside.
     const workspace = facts.workspace.replace(/\/+$/, "");
     const inside = (path) =>
-      workspace !== ""
-      && (path === workspace || path.startsWith(workspace + "/"))
-      && !path.split("/").includes("..");
+      workspace !== "" && (path === workspace || path.startsWith(workspace + "/"));
+    // A .. anywhere may leave the workspace, relative or not.
+    if (words.some((word) => word.split("/").includes(".."))) return "block";
     const paths = words.filter((word) => /^[\/~$]/.test(word));
     return paths.every(inside) ? null : "block";
   },
