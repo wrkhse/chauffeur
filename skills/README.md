@@ -23,10 +23,19 @@ defaults. To change one, put a file with the same name in
 objects merge field by field, and a list or value replaces the shipped one
 whole. `backstop.json` and `redaction.json` add their lists to the shipped
 ones instead, unless they set `"replace": true`. A misspelled field, or a bar outside `[0, 1]`, stops the daemon with
-an error naming it. For example, to attach a skill only on a surer yes:
+an error naming it. For example, skill exposure lists the agent the three
+closest skills sharing a word with each request, with their descriptions, and
+the agent loads one with OpenCode's skill tool. To list five:
 
 ```json
-{ "needed": { "at": 0.8 } }
+{ "offer": 5 }
+```
+
+Or to have Jev judge each skill and attach the needed ones, and only on a
+surer yes:
+
+```json
+{ "pick": "judge", "needed": { "at": 0.8 } }
 ```
 
 Wording works the same way. Each file's `texts` holds its questions to Jev and

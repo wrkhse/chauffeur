@@ -61,6 +61,7 @@ axum = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 base64 = "0.22"
 rquickjs = { version = "0.15", default-features = false, features = ["loader"] }
+rust-stemmers = "1.2"
 
 [workspace.lints.clippy]
 correctness = { level = "deny", priority = -1 }
