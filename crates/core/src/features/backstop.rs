@@ -249,7 +249,10 @@ impl Backstop {
         }
     }
 
-    /// The deny pattern a permission request matches, if any.
+    /// The deny pattern a permission request matches, if any. Tests only:
+    /// paired with [`Self::confirm`] it would run the check twice; use
+    /// [`Self::stop`].
+    #[cfg(test)]
     #[must_use]
     pub fn veto(&self, signal: &Signal) -> Option<&str> {
         match self.stop(signal)? {
@@ -259,6 +262,8 @@ impl Backstop {
     }
 
     /// The confirm pattern a permission request matches, if no deny does.
+    /// Tests only, as [`Self::veto`].
+    #[cfg(test)]
     #[must_use]
     pub fn confirm(&self, signal: &Signal) -> Option<&str> {
         match self.stop(signal)? {

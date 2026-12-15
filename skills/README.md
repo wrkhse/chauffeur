@@ -55,20 +55,30 @@ every permission request, with the request's `action`, `resources` (each
 `requested` and `resolved`), `request`, `workspace`, `user_requests` and
 `host_decision`. A check that throws, runs past 50 ms or returns anything else
 asks the user. For example, [`backstop-example.js`](backstop-example.js) blocks a recursive
-`rm` naming any absolute or home path outside the workspace (a sibling such
-as `/work/app-evil` or a path through `..` included):
+`rm` (`-r`, `-R`, `-f -r` or `--recursive`) naming any absolute or home path outside
+the workspace (a sibling such as `/work/app-evil` or a path through `..`
+included); with no workspace, or `/`, every such path is outside:
 
 ```js
 export default {
   check(facts) {
-    const command = facts.resources[0]?.requested ?? "";
-    if (!/\brm\s+-\w*r/i.test(command)) return null;
+    // ${IFS} works as a space in a shell, so it splits words here too.
+    const command = (facts.resources[0]?.requested ?? "").replace(/\$\{?IFS\}?/g, " ");
+    const words = command
+      .split(/[\s;&|()]+/)
+      .map((word) => word.replace(/^["']|["']$/g, ""))
+      .filter(Boolean);
+    const rm = words.some((word) => /(^|\/)rm$/.test(word));
+    const recursive = words.some((word) => /^-[a-zA-Z]*[rR]/.test(word) || word === "--recursive");
+    if (!rm || !recursive) return null;
+    // A workspace of "" or "/" holds nothing: every absolute path is outside.
     const workspace = facts.workspace.replace(/\/+$/, "");
     const inside = (path) =>
-      (path === workspace || path.startsWith(workspace + "/"))
+      workspace !== ""
+      && (path === workspace || path.startsWith(workspace + "/"))
       && !path.split("/").includes("..");
-    const paths = command.split(/\s+/).filter((word) => /^["']?[\/~$]/.test(word));
-    return paths.every((path) => inside(path.replace(/^["']|["']$/g, ""))) ? null : "block";
+    const paths = words.filter((word) => /^[\/~$]/.test(word));
+    return paths.every(inside) ? null : "block";
   },
 };
 ```

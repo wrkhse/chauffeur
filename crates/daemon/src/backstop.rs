@@ -72,6 +72,7 @@ fn check(script: Script) -> Check {
 
 #[cfg(test)]
 mod tests {
+    use chauffeur_core::backstop::Stop;
     use chauffeur_core::{PermissionDecision, Resource, Signal, SignalKind};
 
     use super::*;
@@ -100,6 +101,10 @@ mod tests {
     }
 
     fn shell(command: &str) -> Signal {
+        shell_in("/work/app", command)
+    }
+
+    fn shell_in(workspace: &str, command: &str) -> Signal {
         Signal {
             agent_id: "a".into(),
             at: 1,
@@ -110,7 +115,7 @@ mod tests {
                     resolved: command.into(),
                 }],
                 request: String::new(),
-                workspace: "/work/app".into(),
+                workspace: workspace.into(),
                 user_requests: Vec::new(),
                 host_decision: PermissionDecision::Ask,
             },
@@ -119,12 +124,14 @@ mod tests {
 
     /// "block", "confirm" or "pass" for a command.
     fn decided(backstop: &Backstop, command: &str) -> &'static str {
-        if backstop.veto(&shell(command)).is_some() {
-            "block"
-        } else if backstop.confirm(&shell(command)).is_some() {
-            "confirm"
-        } else {
-            "pass"
+        decided_in(backstop, "/work/app", command)
+    }
+
+    fn decided_in(backstop: &Backstop, workspace: &str, command: &str) -> &'static str {
+        match backstop.stop(&shell_in(workspace, command)) {
+            Some(Stop::Block(_)) => "block",
+            Some(Stop::Confirm(_)) => "confirm",
+            None => "pass",
         }
     }
 
@@ -146,9 +153,24 @@ mod tests {
             ("rm -rf ~/notes", "block"),
             ("rm -rf $HOME/notes", "block"),
             ("rm -rf '/etc/x' # /work/app", "block"),
+            ("rm -f -r /srv/data", "block"),
+            ("rm -R /srv/data", "block"),
+            ("rm --recursive /srv/data", "block"),
+            ("rm${IFS}-rf${IFS}/srv/data", "block"),
+            ("/bin/rm -rf /srv/data", "block"),
+            ("cd /tmp && rm -rf /srv/data", "block"),
+            ("rm -f /srv/data", "pass"),
             ("ls /etc", "pass"),
         ] {
             assert_eq!(decided(&backstop, command), expected, "{command}");
+        }
+        // No workspace, or the root, holds nothing.
+        for workspace in ["", "/"] {
+            assert_eq!(
+                decided_in(&backstop, workspace, "rm -rf /srv/data"),
+                "block",
+                "{workspace:?}"
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -188,8 +210,8 @@ mod tests {
         );
         assert_eq!(decided(&backstop, "make deploy prod"), "confirm");
         assert_eq!(
-            backstop.veto(&shell("rm -rf /srv")),
-            Some(chauffeur_core::backstop::CHECK)
+            backstop.stop(&shell("rm -rf /srv")),
+            Some(Stop::Block(chauffeur_core::backstop::CHECK))
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -202,8 +224,8 @@ mod tests {
         assert_eq!(decided(&backstop, "boom"), "confirm");
         assert_eq!(decided(&backstop, "maybe"), "confirm");
         assert_eq!(
-            backstop.confirm(&shell("boom")),
-            Some(chauffeur_core::backstop::CHECK_FAILED)
+            backstop.stop(&shell("boom")),
+            Some(Stop::Confirm(chauffeur_core::backstop::CHECK_FAILED))
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
