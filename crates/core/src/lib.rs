@@ -26,7 +26,7 @@ pub use backstop::{Backstop, BackstopConfig, BackstopTexts};
 pub use capability::{Capability, Inference, PipeStep, Plan, Round, RunId};
 #[cfg(feature = "client")]
 pub use client::{DEFAULT_DAEMON_URL, DaemonClient};
-pub use config::{load_config, load_layered, read_json_files};
+pub use config::{load_config, load_layered, read_files, read_json_files};
 pub use effect::{Delivery, Effect, PermissionDecision, SkillSafety};
 pub use engine::{Engine, Step};
 pub use judge::{

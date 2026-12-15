@@ -33,6 +33,7 @@ fn request(tools: &[&str], namespaces: &[&str]) -> Signal {
                 })
                 .collect(),
             ranking: Vec::new(),
+            matched: 0,
         },
     }
 }

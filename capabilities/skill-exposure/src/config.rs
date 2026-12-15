@@ -9,6 +9,9 @@ use chauffeur_core::{Confidence, Template, Threshold, load_layered};
 
 use crate::MAX_OPTIONS;
 
+/// Skills one list names, at most: past a few, the agent reads a catalog again.
+const MAX_OFFER: usize = 16;
+
 /// The shipped config (`skills/config/skill-exposure.json`), compiled in.
 const SHIPPED: &str = include_str!("../../../skills/config/skill-exposure.json");
 
@@ -17,6 +20,11 @@ const SHIPPED: &str = include_str!("../../../skills/config/skill-exposure.json")
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SkillExposureConfig {
+    /// Who picks a prompt's or request's skills: the agent, from the closest
+    /// few listed with their descriptions, or Jev, judging each one.
+    pub pick: Pick,
+    /// With `pick: agent`, how many of the closest skills are listed.
+    pub offer: usize,
     /// A skill the request needs attaches on a confident yes at this bar.
     pub needed: Threshold,
     /// A project's skill applies in its project unless Jev says no at this
@@ -32,6 +40,18 @@ pub struct SkillExposureConfig {
     pub ranking: Ranking,
     /// The wording of the questions to System One and of what is delivered.
     pub texts: SkillTexts,
+}
+
+/// Who picks the skills.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Pick {
+    /// The closest `offer` skills that share a word with the request are listed
+    /// with their descriptions; the agent loads one with the skill tool. No
+    /// Jev call, and no hand-over mid-turn.
+    Agent,
+    /// Jev judges each ranked skill and the needed ones are attached.
+    Judge,
 }
 
 /// The skill questions to System One and the messages delivered with a skill.
@@ -67,6 +87,14 @@ pub struct SkillTexts {
     /// Which of several skills that serve the agent's request is made for
     /// exactly it: `{need}`.
     pub request_choice: Template,
+    /// The skills listed with a prompt: `{skills}`, the `offer_item` lines.
+    pub offer: Template,
+    /// The skills listed in answer to the agent's request: `{need}`, `{skills}`.
+    pub request_offer: Template,
+    /// One listed skill: `{skill}`, `{description}`.
+    pub offer_item: Template,
+    /// Names a list of skills for the user.
+    pub offer_label: Template,
 }
 
 impl SkillTexts {
@@ -102,6 +130,18 @@ impl SkillTexts {
             ("texts.label", &self.label, skill),
             ("texts.closest", &self.closest, skill),
             ("texts.request_choice", &self.request_choice, &["need"][..]),
+            ("texts.offer", &self.offer, &["skills"][..]),
+            (
+                "texts.request_offer",
+                &self.request_offer,
+                &["need", "skills"][..],
+            ),
+            (
+                "texts.offer_item",
+                &self.offer_item,
+                &["skill", "description"][..],
+            ),
+            ("texts.offer_label", &self.offer_label, &[][..]),
         ] {
             template.check(field, allowed)?;
         }
@@ -190,6 +230,10 @@ impl SkillExposureConfig {
             return Err(format!("budget.skills must be in 1..={MAX_OPTIONS}"));
         }
 
+        if !(1..=MAX_OFFER).contains(&self.offer) {
+            return Err(format!("offer must be in 1..={MAX_OFFER}"));
+        }
+
         if !(1..=MAX_OPTIONS).contains(&self.request.skills)
             || !(1..=MAX_OPTIONS).contains(&self.request.judged)
             || self.request.closest > MAX_OPTIONS
@@ -272,6 +316,17 @@ mod tests {
             }
         );
         assert!(SkillExposureConfig::default().checked().is_ok());
+    }
+
+    #[test]
+    fn the_agent_picks_from_the_closest_three_unless_you_choose_jev() {
+        let config = SkillExposureConfig::default();
+        let jev = load("pick", r#"{ "pick": "judge", "offer": 5 }"#).unwrap();
+        let none = load("offer", r#"{ "offer": 0 }"#).unwrap_err();
+
+        assert_eq!((config.pick, config.offer), (Pick::Agent, 3));
+        assert_eq!((jev.pick, jev.offer), (Pick::Judge, 5));
+        assert!(none.contains("offer must be in 1..=16"), "{none}");
     }
 
     #[test]

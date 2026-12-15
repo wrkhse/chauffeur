@@ -1,4 +1,6 @@
 {
+  "pick": "agent",
+  "offer": 3,
   "needed": { "at": 0.7, "confidence": 0.4 },
   "in_project": { "at": 0.3, "confidence": 0.4 },
   "drift": {
@@ -21,6 +23,10 @@
     "drift_notice": "Chauffeur: the {skill} skill fits this work better than the current approach.",
     "label": "skill {skill}",
     "closest": "the {skill} skill",
-    "request_choice": "The coding agent asked for: \"{need}\". Several skills could help. Which one is made for exactly this? Prefer the skill dedicated to this task or tool over a general one that only mentions it among many."
+    "request_choice": "The coding agent asked for: \"{need}\". Several skills could help. Which one is made for exactly this? Prefer the skill dedicated to this task or tool over a general one that only mentions it among many.",
+    "offer": "Skills that may fit this request, closest first. If one fits, load it with the skill tool before you start:\n{skills}",
+    "request_offer": "Skills closest to \"{need}\". If one fits, load it with the skill tool:\n{skills}",
+    "offer_item": "- {skill}: {description}",
+    "offer_label": "skill suggestions"
   }
 }

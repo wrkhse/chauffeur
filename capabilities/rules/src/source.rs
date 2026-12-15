@@ -1,16 +1,19 @@
-//! Where rules come from: one folder of strict JSON files (`skills/rules/`
-//! in this repo), and a project's `.chauffeur/rules/`, read from the
-//! workspace and its ancestors up to the Git root.
+//! Where rules come from: one folder of strict JSON files and JavaScript
+//! modules (`skills/rules/` in this repo), and a project's `.chauffeur/rules/`,
+//! read from the workspace and its ancestors up to the Git root.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use chauffeur_core::read_json_files;
+use chauffeur_core::read_files;
 
 use crate::rule::Rule;
 
 const MAX_RULES: usize = 64;
 const MAX_FILE_BYTES: u64 = 16_384;
+/// A rule is JSON, or a JavaScript module.
+const RULE_FILES: &[&str] = &["json", "js"];
+const JSON: &[&str] = &["json"];
 const MAX_PROJECT_DEPTH: usize = 8;
 const MAX_PROJECT_FILES: usize = 16;
 const MAX_PROJECT_RULES: usize = 32;
@@ -30,7 +33,7 @@ pub fn load_dirs(directories: &[&Path]) -> Result<Vec<Rule>, String> {
 
     for directory in directories {
         collect(
-            read_json_files(directory, MAX_RULES, MAX_FILE_BYTES)?,
+            read_files(directory, RULE_FILES, MAX_RULES, MAX_FILE_BYTES)?,
             &mut rules,
             limit,
         )?;
@@ -46,7 +49,7 @@ pub fn load_dirs(directories: &[&Path]) -> Result<Vec<Rule>, String> {
 pub fn load_project(workspace: &str) -> Result<Vec<Rule>, String> {
     let mut rules = Vec::new();
 
-    for files in project_levels(workspace, "rules", MAX_FILE_BYTES)? {
+    for files in project_levels(workspace, "rules", RULE_FILES, MAX_FILE_BYTES)? {
         collect(files, &mut rules, MAX_PROJECT_RULES)?;
     }
 
@@ -60,18 +63,23 @@ pub(crate) fn project_json(
     folder: &str,
     max_bytes: u64,
 ) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
-    Ok(project_levels(workspace, folder, max_bytes)?
+    Ok(project_levels(workspace, folder, JSON, max_bytes)?
         .into_iter()
         .flatten()
         .collect())
 }
 
-/// One level's JSON files, as `(path, bytes)`.
+/// One level's files, as `(path, bytes)`.
 type Files = Vec<(PathBuf, Vec<u8>)>;
 
 /// `.chauffeur/<folder>/` files for each level from the Git root down. A
 /// relative workspace or one outside a Git repository has none.
-fn project_levels(workspace: &str, folder: &str, max_bytes: u64) -> Result<Vec<Files>, String> {
+fn project_levels(
+    workspace: &str,
+    folder: &str,
+    extensions: &[&str],
+    max_bytes: u64,
+) -> Result<Vec<Files>, String> {
     let path = Path::new(workspace);
 
     if !path.is_absolute() {
@@ -101,7 +109,7 @@ fn project_levels(workspace: &str, folder: &str, max_bytes: u64) -> Result<Vec<F
         .iter()
         .take(root.saturating_add(1))
         .rev()
-        .map(|directory| project_files(directory, folder, max_bytes))
+        .map(|directory| project_files(directory, folder, extensions, max_bytes))
         .collect()
 }
 
@@ -113,8 +121,17 @@ fn collect(
     let mut ids: HashSet<String> = rules.iter().map(|rule| rule.id.clone()).collect();
 
     for (file, bytes) in files {
-        let rule =
-            Rule::from_json(&bytes).map_err(|error| format!("{}: {error}", file.display()))?;
+        let rule = if file.extension().is_some_and(|extension| extension == "js") {
+            let source = String::from_utf8(bytes).map_err(|error| error.to_string());
+            let name = file
+                .file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+
+            source.and_then(|source| Rule::from_js(&name, &source))
+        } else {
+            Rule::from_json(&bytes)
+        }
+        .map_err(|error| format!("{}: {error}", file.display()))?;
 
         if rules.len() == limit {
             return Err(format!("{}: more than {limit} rules", file.display()));
@@ -129,12 +146,13 @@ fn collect(
     Ok(())
 }
 
-/// JSON files in `directory/.chauffeur/<folder>`. Symlinked directories are
+/// Files in `directory/.chauffeur/<folder>`. Symlinked directories are
 /// rejected so a file cannot be read from outside the worktree;
-/// [`read_json_files`] rejects symlinked files.
+/// [`read_files`] rejects symlinked files.
 fn project_files(
     directory: &Path,
     folder: &str,
+    extensions: &[&str],
     max_bytes: u64,
 ) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
     let config = directory.join(".chauffeur");
@@ -149,5 +167,5 @@ fn project_files(
         }
     }
 
-    read_json_files(&folder, MAX_PROJECT_FILES, max_bytes)
+    read_files(&folder, extensions, MAX_PROJECT_FILES, max_bytes)
 }

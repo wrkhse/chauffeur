@@ -3,8 +3,7 @@
   "ask_chauffeur": {
     "description": "Ask Chauffeur for a tool or skill you lack. Your listed tools work as usual, including on files outside the project: use them first, and ask only when none of them can do the job. Describe what you need to do in plain words, such as \"drive a browser to check a page\" or \"create a Jira issue from the command line\". Chauffeur may reveal hidden tools, point you to Code Mode tools, or hand over a skill; the reply says what you got. Ask before improvising a workaround.",
     "need": "What you need to do, in plain words.",
-    "nothing_found": "Chauffeur has no extra tool or skill for that. Your listed tools are available as usual and nothing restricts them: do it with them.",
-    "nothing_found_skill_tool": "Chauffeur has no extra tool for that. If a skill fits, load it with the skill tool. Your listed tools are available as usual and nothing restricts them: do it with them.",
+    "nothing_found": "Chauffeur has no extra tool for that. If a skill fits, load it with the skill tool. Your listed tools are available as usual and nothing restricts them: do it with them.",
     "revealed": "Chauffeur revealed these tools; they are available from your next step: {tools}.",
     "closest": "Nothing Chauffeur has clearly fits. The closest were {names}; if one of them is what you need, ask again naming it.",
     "failed": "Chauffeur could not answer: {error}. Continue with the tools you have."
