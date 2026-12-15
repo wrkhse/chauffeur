@@ -33,7 +33,7 @@ binary=$out/chauffeur-$target
 docker run --rm -v chauffeur-bench-target:/target -v "$out:/out" debian:bookworm-slim \
   cp /target/release/chauffeur "/out/chauffeur-$target"
 
-(cd "$root/adapters/opencode" && npm ci --silent && npm run --silent build)
+(cd "$root/adapters/opencode" && npm ci --ignore-scripts --silent && npm run --silent build)
 # macOS tar would add AppleDouble ._ files, which the daemon reads as rules.
 COPYFILE_DISABLE=1 node "$root/scripts/package.mjs" tarball --target "$target" --binary "$binary" --out "$out"
 rm -f "$binary"
