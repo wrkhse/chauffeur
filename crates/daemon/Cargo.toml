@@ -16,7 +16,9 @@ chauffeur-judge-glide = { workspace = true }
 chauffeur-plugin-anthropic = { workspace = true }
 chauffeur-plugin-openai = { workspace = true }
 chauffeur-capability-model-router = { workspace = true }
-chauffeur-capability-skill-exposure = { workspace = true, features = ["sources"] }
+chauffeur-capability-skill-exposure = { workspace = true, features = [
+  "sources",
+] }
 chauffeur-capability-skill-review = { workspace = true }
 chauffeur-capability-tool-exposure = { workspace = true }
 chauffeur-capability-permission = { workspace = true }
@@ -29,6 +31,7 @@ serde_json = { workspace = true }
 tokio = { workspace = true }
 axum = { workspace = true }
 reqwest = { workspace = true }
+rust-stemmers = { workspace = true }
 
 [lints]
 workspace = true

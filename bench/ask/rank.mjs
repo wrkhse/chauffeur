@@ -84,90 +84,9 @@ const stem = (word) => {
 const stemmed = (text) => words(text).map(stem);
 
 /**
- * As the daemon stems (crates/daemon/src/lexical.rs): its suffixes, irregular
- * forms and short forms, then without a final "e" or a doubled final
- * consonant.
+ * As the daemon stems (crates/daemon/src/lexical.rs): also without a final "e"
+ * or a doubled final consonant.
  */
-const DAEMON_SUFFIXES = [
-  ["izations", 3],
-  ["ization", 3],
-  ["izing", 3],
-  ["izes", 3],
-  ["ized", 3],
-  ["ize", 3],
-  ["ations", 3],
-  ["ation", 3],
-  ["ating", 3],
-  ["ated", 3],
-  ["ates", 3],
-  ["ate", 3],
-  ["ions", 3],
-  ["ion", 3],
-  ["ments", 3],
-  ["ment", 3],
-  ["ables", 4],
-  ["able", 4],
-  ["nesses", 3],
-  ["ness", 3],
-  ["ings", 3],
-  ["ing", 3],
-  ["ers", 3],
-  ["er", 3],
-  ["ies", 3],
-  ["ied", 3],
-  ["ed", 3],
-  ["es", 3],
-  ["s", 3],
-];
-const IRREGULAR = {
-  ate: "eat",
-  began: "begin",
-  begun: "begin",
-  bought: "buy",
-  broke: "break",
-  broken: "break",
-  built: "build",
-  chose: "choose",
-  chosen: "choose",
-  gave: "give",
-  given: "give",
-  hid: "hide",
-  hidden: "hide",
-  kept: "keep",
-  led: "lead",
-  left: "leave",
-  made: "make",
-  ran: "run",
-  saw: "see",
-  seen: "see",
-  sent: "send",
-  spun: "spin",
-  taken: "take",
-  thought: "think",
-  took: "take",
-  written: "write",
-  wrote: "write",
-};
-const SHORT_FORMS = {
-  cf: ["cloudflare"],
-  config: ["configuration"],
-  configs: ["configuration"],
-  db: ["database"],
-  dbs: ["database"],
-  doc: ["documentation"],
-  docs: ["documentation"],
-  env: ["environment"],
-  gh: ["github"],
-  js: ["javascript"],
-  k8s: ["kubernetes"],
-  msg: ["message"],
-  msgs: ["message"],
-  pr: ["pull", "request"],
-  prs: ["pull", "request"],
-  repo: ["repository"],
-  repos: ["repository"],
-  ts: ["typescript"],
-};
 const trim = (root) => {
   const last = root.at(-1);
   const doubled =
@@ -177,26 +96,7 @@ const trim = (root) => {
     ? root.slice(0, -1)
     : root;
 };
-const daemonStem = (form) => {
-  const word = Object.hasOwn(IRREGULAR, form) ? IRREGULAR[form] : form;
-
-  for (const [suffix, least] of DAEMON_SUFFIXES) {
-    if (word.length - suffix.length >= least && word.endsWith(suffix))
-      return trim(
-        suffix === "ies" || suffix === "ied"
-          ? `${word.slice(0, -3)}y`
-          : word.slice(0, -suffix.length),
-      );
-  }
-
-  return trim(word);
-};
-const daemonStemmed = (text) =>
-  words(text)
-    .flatMap((word) =>
-      Object.hasOwn(SHORT_FORMS, word) ? SHORT_FORMS[word] : [word],
-    )
-    .map(daemonStem);
+const daemonStemmed = (text) => words(text).map((word) => trim(stem(word)));
 
 /**
  * Okapi BM25 over the skills' ID and description; `nameWeight` repeats the ID's
@@ -318,7 +218,7 @@ const summary = (results, filter = () => true) => {
   const chosen = results.filter(filter);
   const at = (k) => chosen.filter((result) => result.rank <= k).length;
 
-  return `top1 ${at(1)}/${chosen.length}  top3 ${at(3)}  top5 ${at(5)}  top${JUDGED} ${at(JUDGED)}  top24 ${at(24)}  MRR ${(chosen.reduce((sum, result) => sum + 1 / result.rank, 0) / chosen.length).toFixed(2)}`;
+  return `top1 ${at(1)}/${chosen.length}  top5 ${at(5)}  top${JUDGED} ${at(JUDGED)}  top24 ${at(24)}  MRR ${(chosen.reduce((sum, result) => sum + 1 / result.rank, 0) / chosen.length).toFixed(2)}`;
 };
 
 for (const [method, results] of Object.entries(methods)) {
