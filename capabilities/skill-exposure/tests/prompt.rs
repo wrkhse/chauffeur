@@ -1,11 +1,19 @@
 //! A prompt, or the agent's own request, judges every offered skill in one
 //! call; every skill it needs is attached, most likely first, within budget.
 
-use chauffeur_capability_skill_exposure::{SkillExposure, SkillExposureConfig};
+use chauffeur_capability_skill_exposure::{Pick, SkillExposure, SkillExposureConfig};
 use chauffeur_core::{
     Answer, AnswerValue, CatalogEntry, Delivery, Effect, Engine, Judging, QuestionKind,
     SecondOpinion, Signal, SignalKind, Step,
 };
+
+/// Jev picks the skills, as these tests exercise.
+fn judge() -> SkillExposureConfig {
+    SkillExposureConfig {
+        pick: Pick::Judge,
+        ..SkillExposureConfig::default()
+    }
+}
 
 const PROJECT: &str = "/Users/me/Projects/hpdp-overlay/ADEPT-45130";
 const SLACK_LINK: &str =
@@ -40,6 +48,7 @@ fn prompt(text: &str, skills: Vec<CatalogEntry>) -> Signal {
             code_mode: Vec::new(),
             workspace: PROJECT.into(),
             ranking: Vec::new(),
+            matched: 0,
         },
     }
 }
@@ -52,6 +61,7 @@ fn request(need: &str) -> Signal {
             tools: Vec::new(),
             code_mode: Vec::new(),
             ranking: Vec::new(),
+            matched: 0,
         },
         ..prompt("", Vec::new())
     }
@@ -66,7 +76,7 @@ fn yes(id: &str, p: f32) -> Answer {
 }
 
 fn engine() -> Engine {
-    Engine::hosted(vec![Box::new(Judging::new(SkillExposure::default()))]).unwrap()
+    Engine::hosted(vec![Box::new(Judging::new(SkillExposure::new(judge())))]).unwrap()
 }
 
 fn asked(step: &Step) -> Vec<&str> {

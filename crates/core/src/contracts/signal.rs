@@ -184,6 +184,10 @@ pub enum SignalKind {
         /// from local embeddings; hosts leave it empty.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         ranking: Vec<String>,
+        /// How many of `ranking`'s leading skills share a word with the
+        /// request; the rest only complete the order. Filled by the daemon.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        matched: usize,
     },
     /// The agent asked to perform an action that needs permission.
     PermissionRequest {
@@ -243,6 +247,10 @@ pub enum SignalKind {
         /// Skill IDs, most similar to the need first, filled by the daemon.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         ranking: Vec<String>,
+        /// How many of `ranking`'s leading skills share a word with the
+        /// need; filled by the daemon.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        matched: usize,
     },
     /// The agent finished its turn and is idle. The host supplies its current
     /// workspace and latest user request for scoped follow-through contracts.
@@ -464,8 +472,10 @@ impl SignalKind {
                 tools,
                 code_mode,
                 ranking,
+                matched,
+                ..
             } => {
-                validate_ranking(ranking)?;
+                validate_ranking(ranking, *matched)?;
                 validate_agent_request(need, user_request, tools, code_mode)
             }
             SignalKind::ModelError {
@@ -602,13 +612,14 @@ fn validate_user_message(message: &SignalKind) -> Result<(), String> {
         code_mode,
         workspace,
         ranking,
+        matched,
         ..
     } = message
     else {
         return Ok(());
     };
 
-    validate_ranking(ranking)?;
+    validate_ranking(ranking, *matched)?;
     prompt_bounded(text, "text")?;
     bounded(workspace, "workspace")?;
     validate_code_mode(code_mode)?;
@@ -696,10 +707,24 @@ fn validate_code_mode(namespaces: &[CodeModeNamespace]) -> Result<(), String> {
     })
 }
 
-fn validate_ranking(ranking: &[String]) -> Result<(), String> {
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+const fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
+fn validate_ranking(ranking: &[String], matched: usize) -> Result<(), String> {
     if ranking.len() > MAX_CATALOG_ENTRIES {
         return Err(format!(
             "signal ranks more than {MAX_CATALOG_ENTRIES} skills"
+        ));
+    }
+    if matched > ranking.len() {
+        return Err(format!(
+            "signal matches {matched} skills but ranks {}",
+            ranking.len()
         ));
     }
 
@@ -804,6 +829,28 @@ mod tests {
                 host_decision: PermissionDecision::Allow,
             },
         }
+    }
+
+    #[test]
+    fn a_ranking_matches_no_more_skills_than_it_ranks() {
+        let request = |ranking: &[&str], matched: usize| Signal {
+            agent_id: "a".into(),
+            at: 1,
+            kind: SignalKind::AgentRequest {
+                need: "a way to post".into(),
+                user_request: String::new(),
+                tools: Vec::new(),
+                code_mode: Vec::new(),
+                ranking: ranking.iter().map(|id| (*id).to_string()).collect(),
+                matched,
+            },
+        };
+
+        assert_eq!(request(&["slack-cli", "jira-cli"], 2).validate(), Ok(()));
+        assert_eq!(
+            request(&["slack-cli"], 2).validate(),
+            Err("signal matches 2 skills but ranks 1".into())
+        );
     }
 
     #[test]

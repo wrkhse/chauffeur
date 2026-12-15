@@ -6,5 +6,8 @@
   { "id": "no-rules", "chauffeur": true, "disable": ["rules"] },
   { "id": "no-permission", "chauffeur": true, "disable": ["permission"] },
   { "id": "no-model-router", "chauffeur": true, "disable": ["model-router"] },
-  { "id": "codemode-trim", "chauffeur": true, "disable": [], "config": "variants/codemode-trim" }
+  { "id": "codemode-trim", "chauffeur": true, "disable": [], "config": "variants/codemode-trim" },
+  { "id": "top-1", "chauffeur": true, "disable": [], "config": "variants/top-1" },
+  { "id": "top-3", "chauffeur": true, "disable": [], "config": "variants/top-3" },
+  { "id": "top-5", "chauffeur": true, "disable": [], "config": "variants/top-5" }
 ]

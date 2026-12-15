@@ -11,9 +11,10 @@
     "subagent",
     "webfetch",
     "websearch",
-    "history_search"
+    "history_search",
+    "skill"
   ],
-  "never_exposed": ["skill"],
+  "never_exposed": [],
   "hide": { "at": 0.3, "confidence": 0.4 },
   "reveal": { "at": 0.7, "confidence": 0.4 },
   "pick_confidence": 0.4,

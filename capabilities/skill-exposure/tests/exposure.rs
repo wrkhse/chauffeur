@@ -1,8 +1,16 @@
-use chauffeur_capability_skill_exposure::{NONE, SkillExposure, SkillExposureConfig};
+use chauffeur_capability_skill_exposure::{NONE, Pick, SkillExposure, SkillExposureConfig};
 use chauffeur_core::{
     Answer, AnswerValue, Capability, CatalogEntry, Delivery, Effect, Judging, Plan, QuestionKind,
     Signal, SignalKind, Situation,
 };
+
+/// Jev picks the skills, as these tests exercise.
+fn judge() -> SkillExposureConfig {
+    SkillExposureConfig {
+        pick: Pick::Judge,
+        ..SkillExposureConfig::default()
+    }
+}
 
 fn skill(id: &str, bytes: u64) -> CatalogEntry {
     CatalogEntry {
@@ -32,6 +40,7 @@ fn message(skills: Vec<CatalogEntry>) -> Signal {
             code_mode: Vec::new(),
             workspace: String::new(),
             ranking: Vec::new(),
+            matched: 0,
         },
     )
 }
@@ -137,7 +146,7 @@ fn noul(id: &str, p: f32) -> Answer {
 
 #[test]
 fn a_user_message_asks_one_yes_no_per_unique_skill() {
-    let mut exposure = Judging::new(SkillExposure::default());
+    let mut exposure = Judging::new(SkillExposure::new(judge()));
     let Plan::Ask(questions) = exposure.plan(
         &Situation::default(),
         &message(vec![
@@ -163,7 +172,7 @@ fn a_user_message_asks_one_yes_no_per_unique_skill() {
 
 #[test]
 fn every_confidently_needed_skill_attaches_within_the_budget() {
-    let mut exposure = Judging::new(SkillExposure::default());
+    let mut exposure = Judging::new(SkillExposure::new(judge()));
     let signal = message(vec![
         skill("slack", 10),
         skill("jira", 10),
@@ -194,16 +203,17 @@ fn a_stricter_needed_bar_refuses_a_skill_the_shipped_bar_attaches() {
         "chauffeur-skill-exposure-strict-{}.json",
         std::process::id()
     ));
-    std::fs::write(&path, r#"{ "needed": { "at": 0.8, "confidence": 0.4 } }"#).unwrap();
+    std::fs::write(
+        &path,
+        r#"{ "pick": "judge", "needed": { "at": 0.8, "confidence": 0.4 } }"#,
+    )
+    .unwrap();
     let strict = SkillExposureConfig::load(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
     let signal = message(vec![skill("slack", 10)]);
     let answers = [noul("skill:slack", 0.75)];
 
-    for (config, expected) in [
-        (SkillExposureConfig::default(), attached("slack")),
-        (strict, Vec::new()),
-    ] {
+    for (config, expected) in [(judge(), attached("slack")), (strict, Vec::new())] {
         let mut exposure = Judging::new(SkillExposure::new(config));
 
         exposure.plan(&Situation::default(), &signal);
@@ -213,7 +223,7 @@ fn a_stricter_needed_bar_refuses_a_skill_the_shipped_bar_attaches() {
 
 #[test]
 fn a_tool_result_checks_for_drift_with_a_cooldown_and_never_reoffers() {
-    let mut exposure = Judging::new(SkillExposure::default());
+    let mut exposure = Judging::new(SkillExposure::new(judge()));
 
     exposure.plan(
         &Situation::default(),
@@ -254,7 +264,7 @@ fn a_tool_result_checks_for_drift_with_a_cooldown_and_never_reoffers() {
 
 #[test]
 fn a_weak_browser_hand_over_after_effective_gh_use_stays_silent() {
-    let mut exposure = Judging::new(SkillExposure::default());
+    let mut exposure = Judging::new(SkillExposure::new(judge()));
     let tool = gh_call(10);
 
     exposure.plan(
@@ -276,7 +286,7 @@ fn a_weak_browser_hand_over_after_effective_gh_use_stays_silent() {
 
 #[test]
 fn browser_handoff_requires_actual_browser_use_during_drift() {
-    let mut exposure = Judging::new(SkillExposure::default());
+    let mut exposure = Judging::new(SkillExposure::new(judge()));
 
     exposure.plan(
         &Situation::default(),
@@ -297,7 +307,7 @@ fn browser_handoff_requires_actual_browser_use_during_drift() {
 
 #[test]
 fn skips_without_a_known_catalog() {
-    let mut exposure = Judging::new(SkillExposure::default());
+    let mut exposure = Judging::new(SkillExposure::new(judge()));
 
     assert_eq!(
         exposure.plan(&Situation::default(), &tool_result(1)),

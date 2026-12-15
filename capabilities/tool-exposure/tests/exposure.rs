@@ -25,6 +25,7 @@ fn message(first_in_context: bool, tools: &[&str]) -> Signal {
             code_mode: Vec::new(),
             workspace: String::new(),
             ranking: Vec::new(),
+            matched: 0,
         },
     }
 }
@@ -215,7 +216,7 @@ fn history_search_is_always_available_even_when_other_history_tools_are_not_need
     );
     assert_eq!(
         decided(&signal, Some(&[noul("history", 0.05)])),
-        hidden(&["history_other", "skill"])
+        hidden(&["history_other"])
     );
     assert_eq!(
         exposure().plan(
@@ -227,7 +228,7 @@ fn history_search_is_always_available_even_when_other_history_tools_are_not_need
 }
 
 #[test]
-fn hides_every_tool_of_a_confidently_unneeded_group_and_the_skill_tool() {
+fn hides_every_tool_of_a_confidently_unneeded_group_but_never_the_skill_tool() {
     let answers = [
         noul("github", 0.9),
         noul("browser", 0.1), // margin 0.8: hidden
@@ -236,7 +237,7 @@ fn hides_every_tool_of_a_confidently_unneeded_group_and_the_skill_tool() {
 
     assert_eq!(
         decided(&message(true, CATALOG), Some(&answers)),
-        hidden(&["skill", "browser_open"])
+        hidden(&["browser_open"])
     );
 }
 
@@ -255,11 +256,8 @@ fn a_stricter_hide_bar_keeps_a_group_the_shipped_bar_hides() {
 
     exposure.plan(&Situation::default(), &signal);
 
-    assert_eq!(
-        decided(&signal, Some(&answers)),
-        hidden(&["skill", "browser_open"])
-    );
-    assert_eq!(exposure.decide(&signal, Some(&answers)), hidden(&["skill"]));
+    assert_eq!(decided(&signal, Some(&answers)), hidden(&["browser_open"]));
+    assert!(exposure.decide(&signal, Some(&answers)).is_empty());
 }
 
 #[test]
@@ -285,7 +283,7 @@ fn a_catalog_inside_the_base_set_settles_without_asking() {
             &Situation::default(),
             &message(true, &["read", "patch", "skill"])
         ),
-        Plan::Settled(hidden(&["skill"]))
+        Plan::Skip
     );
 }
 

@@ -249,12 +249,14 @@ engine sees a prompt or `ask_chauffeur` request, the daemon ranks the skills
 against its text (with the agent's previous prompt, so a short follow-up keeps
 its topic; for a request, the user's request and the need) and fills the
 signal's `ranking` with skill IDs, closest first. By default (`CHAUFFEUR_RANKING=bm25`)
-it scores shared words with BM25 over each skill's ID and description, with a
-light stemmer that gives a word's forms one root (deployed and deployment,
-release and releases, running and runs), in under a millisecond. On the
-`bench/ask` ranking sets it put the needed skill first in 39 of 45 and 28 of
-30 requests, against 35 and 26 for embeddings, with every needed skill in the
-judged 16. `CHAUFFEUR_RANKING=embeddings` ranks by meaning on a loopback
+it scores shared words with BM25 over each skill's ID and description,
+stemmed with Snowball's English (Porter2) stemmer from `rust-stemmers` so a
+word's forms share one root (deployed and deployment, migrate and migration),
+plus a table of irregular forms (wrote and writing, ran and running) and of
+short forms read as the words they stand for (gh, pr, docs, k8s), in under a
+millisecond. On the `bench/ask` ranking sets it put the needed skill first in
+42 of 45 and 27 of 30 requests and in the top 3 in 43 and 29, against 35 and 26
+first for embeddings, with every needed skill in the judged 16. `CHAUFFEUR_RANKING=embeddings` ranks by meaning on a loopback
 embedding service instead, EmbeddingGemma 2 by default (`CHAUFFEUR_EMBEDDINGS`).
 Skill vectors are cached by ID and description and embedded in
 the background, so a prompt waits at most 400 ms, normally about 0.13 s. The
@@ -362,7 +364,7 @@ come first in that prefix.
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------- | ------ |
 | Model router                | switch, and to which same-tier model, or stay? has the limit on the model left behind cleared? should a cheaper model summarize this cold context first? (facts judge)   | model usage-limit error; user message after a switch; context resumed | decision; compaction                                 | built  |
 | Permission / skill contract | each matching contract's typed question                                                                                                                                | permission request                                                    | decision                                             | built  |
-| Skill exposure              | does the request need each offered skill? (fan-out) is the agent using a generic approach where a skill fits?                                                          | user message; tool result and turn end; `ask_chauffeur`               | persistent                                           | built  |
+| Skill exposure              | none by default: the closest skills are listed for the agent to load; with `pick: judge`, does the request need each offered skill? (fan-out) is the agent using a generic approach where a skill fits?                                                          | user message; tool result and turn end; `ask_chauffeur`               | persistent                                           | built  |
 | Tool exposure               | will the task need this tool group? does the latest request need a hidden group now? which hidden groups and Code Mode namespaces cover the agent's request? (fan-out) | first user message of a context; later user messages; `ask_chauffeur` | tool set; Code Mode note                             | built  |
 | Rules                       | each admitted rule's step, one or two rounds                                                                                                                           | tool result for a watched tool; turn end                              | persistent (steer, resume, or wait; skill hand-over) | built  |
 | Event gate                  | does this integration event need the agent to act now? (told what the event's monitor watches)                                                                         | integration event                                                     | decision                                             | built  |

@@ -35,7 +35,8 @@ steers, permission decisions) from the daemon's audit log.
   its own skill tool and skill list. An optional `config` names a folder of
   Chauffeur overrides, relative to the suite root, copied into the run's config
   folder: `{ "id": "codemode-trim", "chauffeur": true, "disable": [], "config":
-  "variants/codemode-trim" }` with `variants/codemode-trim/tool-exposure.json`. An
+  "variants/codemode-trim" }` with `variants/codemode-trim/tool-exposure.json`. The
+  `top-1`, `top-3` and `top-5` variants list that many skills for the agent to pick. An
   optional `plugins` list keeps global plugins a run otherwise disables
   (`ntfy-notify`, `optmem`, `sourcefed`): `"plugins": ["sourcefed"]`.
 - `tasks/<id>/task.json`: `{ "prompt", "check": [argv…], "timeout_seconds", "tags" }`, beside:
