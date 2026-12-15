@@ -184,6 +184,10 @@ pub enum SignalKind {
         /// from local embeddings; hosts leave it empty.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         ranking: Vec<String>,
+        /// How many of `ranking`'s leading skills share a word with the
+        /// request; the rest only complete the order. Filled by the daemon.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        matched: usize,
     },
     /// The agent asked to perform an action that needs permission.
     PermissionRequest {
@@ -243,6 +247,10 @@ pub enum SignalKind {
         /// Skill IDs, most similar to the need first, filled by the daemon.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         ranking: Vec<String>,
+        /// How many of `ranking`'s leading skills share a word with the
+        /// need; filled by the daemon.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        matched: usize,
     },
     /// The agent finished its turn and is idle. The host supplies its current
     /// workspace and latest user request for scoped follow-through contracts.
@@ -464,6 +472,7 @@ impl SignalKind {
                 tools,
                 code_mode,
                 ranking,
+                ..
             } => {
                 validate_ranking(ranking)?;
                 validate_agent_request(need, user_request, tools, code_mode)
@@ -694,6 +703,14 @@ fn validate_code_mode(namespaces: &[CodeModeNamespace]) -> Result<(), String> {
         bounded(&namespace.name, "Code Mode namespace")?;
         validate_catalog(&namespace.tools, "Code Mode tools")
     })
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+const fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 fn validate_ranking(ranking: &[String]) -> Result<(), String> {

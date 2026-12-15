@@ -48,7 +48,17 @@ fn entry(id: &str, description: &str) -> CatalogEntry {
 #[tokio::test]
 async fn first_user_message_attaches_skills_and_hides_unneeded_tools() {
     let (jev, server) = common::serve_jev(answer);
-    let config_dir = std::env::temp_dir().join("chauffeur-exposure-test-config-absent");
+    // Jev picks the skills here, as it does with `pick: judge`.
+    let config_dir = std::env::temp_dir().join(format!(
+        "chauffeur-exposure-test-config-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(
+        config_dir.join("skill-exposure.json"),
+        r#"{ "pick": "judge" }"#,
+    )
+    .unwrap();
     let engine = EngineHandle::spawn(EngineOptions {
         // No skills folder: no permission contracts or rules.
         skills_dir: std::env::temp_dir().join("chauffeur-no-skills-repo"),
@@ -83,6 +93,7 @@ async fn first_user_message_attaches_skills_and_hides_unneeded_tools() {
             code_mode: Vec::new(),
             workspace: String::new(),
             ranking: Vec::new(),
+            matched: 0,
         },
     };
     let mut effects = engine.ingest(signal).await.expect("user message");
@@ -100,7 +111,7 @@ async fn first_user_message_attaches_skills_and_hides_unneeded_tools() {
             },
             Effect::Tools {
                 agent_id: "ses_exposure".into(),
-                hide: vec!["skill".into(), "github_create_pr".into()],
+                hide: vec!["github_create_pr".into()],
                 reveal: Vec::new()
             },
         ]

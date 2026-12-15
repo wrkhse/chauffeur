@@ -25,7 +25,13 @@ const SUFFIXES: &[&str] = &[
 
 /// Skill IDs, the best word match for `query` first; skills sharing no word
 /// with it follow in catalog order.
-pub(super) fn order(query: &str, catalog: &[CatalogEntry]) -> Vec<String> {
+#[cfg(test)]
+fn order(query: &str, catalog: &[CatalogEntry]) -> Vec<String> {
+    ranked(query, catalog).0
+}
+
+/// `order`, and how many of its leading skills share a word with `query`.
+pub(super) fn ranked(query: &str, catalog: &[CatalogEntry]) -> (Vec<String>, usize) {
     let documents: Vec<Vec<String>> = catalog
         .iter()
         .map(|skill| terms(&format!("{} {}", skill.id, skill.description)))
@@ -36,10 +42,15 @@ pub(super) fn order(query: &str, catalog: &[CatalogEntry]) -> Vec<String> {
 
     // A stable sort keeps catalog order among equal scores.
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-    ranked
-        .into_iter()
-        .map(|(index, _)| catalog[index].id.clone())
-        .collect()
+    let matched = ranked.iter().filter(|(_, score)| *score > 0.0).count();
+
+    (
+        ranked
+            .into_iter()
+            .map(|(index, _)| catalog[index].id.clone())
+            .collect(),
+        matched,
+    )
 }
 
 /// Each document's BM25 score for the query's terms.
@@ -181,6 +192,8 @@ mod tests {
             ["slack-cli", "vitest", "wrangler"]
         );
         assert_eq!(order("", &catalog()), ["vitest", "slack-cli", "wrangler"]);
+        assert_eq!(ranked("send a reply", &catalog()).1, 1);
+        assert_eq!(ranked("", &catalog()).1, 0);
     }
 
     #[test]
