@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use chauffeur_bench::cli::{self, Command};
 use chauffeur_bench::inputs::{self, Setup, Task};
-use chauffeur_bench::{judges, report, runner, session, verify, which};
+use chauffeur_bench::{harbor, judges, report, runner, session, verify, which};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -32,7 +32,23 @@ fn dispatch(root: &Path, command: Command) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Command::List => list(&root).map(|()| ExitCode::SUCCESS),
-        Command::Verify { tasks } => run_verify(&root, tasks.as_deref()),
+        Command::Verify {
+            tasks,
+            harbor,
+            parallel,
+        } => run_verify(&root, tasks.as_deref(), harbor.as_deref(), parallel),
+        Command::Export { tasks, out } => {
+            let tasks = inputs::select(
+                &inputs::load_tasks(&root)?,
+                tasks.as_deref(),
+                |task: &Task| &task.id,
+                "task",
+            )?;
+            harbor::export(&tasks, &out)?;
+            println!("{} Harbor tasks in {}", tasks.len(), out.display());
+
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Run(options) => runner::run(&root, &options).map(|()| ExitCode::SUCCESS),
         Command::Prompt(options) => {
             print!("{}", runner::prompt(&root, &options)?);
@@ -90,7 +106,12 @@ fn list(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn run_verify(root: &Path, wanted: Option<&[String]>) -> Result<ExitCode, String> {
+fn run_verify(
+    root: &Path,
+    wanted: Option<&[String]>,
+    harbor: Option<&str>,
+    parallel: usize,
+) -> Result<ExitCode, String> {
     let tasks = inputs::select(
         &inputs::load_tasks(root)?,
         wanted,
@@ -99,7 +120,15 @@ fn run_verify(root: &Path, wanted: Option<&[String]>) -> Result<ExitCode, String
     )?;
     let scratch =
         std::env::temp_dir().join(format!("chauffeur-bench-verify-{}", std::process::id()));
-    let verdicts = verify::verify(&tasks, &scratch);
+    let verdicts = match harbor {
+        Some(bin) => harbor::verify(
+            &tasks,
+            &scratch,
+            &which::resolve(bin)?.display().to_string(),
+            parallel,
+        )?,
+        None => verify::verify(&tasks, &scratch),
+    };
 
     print!("{}", verify::render(&verdicts));
     println!("\nworking copies and logs: {}", scratch.display());

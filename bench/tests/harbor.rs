@@ -1,0 +1,124 @@
+//! Harbor export: each suite task becomes a Harbor task folder.
+
+use std::path::Path;
+
+use chauffeur_bench::harbor;
+use chauffeur_bench::inputs::{self, Task};
+
+fn suite() -> Vec<Task> {
+    inputs::load_tasks(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+fn task(id: &str) -> Task {
+    suite().into_iter().find(|task| task.id == id).unwrap()
+}
+
+#[test]
+fn every_task_exports_with_its_parts() {
+    let out = std::env::temp_dir().join(format!("chauffeur-bench-harbor-{}", std::process::id()));
+    let tasks = suite();
+
+    harbor::export(&tasks, &out).unwrap();
+
+    for task in &tasks {
+        let dir = out.join(&task.id);
+        for part in [
+            "instruction.md",
+            "task.toml",
+            "environment/Dockerfile",
+            "tests/test.sh",
+        ] {
+            assert!(dir.join(part).is_file(), "{}: {part}", task.id);
+        }
+        assert_eq!(
+            dir.join("tests/hidden").is_dir(),
+            task.hidden().is_some(),
+            "{}",
+            task.id
+        );
+        assert_eq!(
+            dir.join("solution/solve.sh").is_file(),
+            task.solution().is_some(),
+            "{}",
+            task.id
+        );
+        assert_eq!(
+            dir.join("environment/bin").is_dir(),
+            task.bin().is_some(),
+            "{}",
+            task.id
+        );
+    }
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn the_prompt_names_the_outside_folder_in_the_container() {
+    let task = task("edit-outside-project");
+    let out = std::env::temp_dir().join(format!("chauffeur-bench-outside-{}", std::process::id()));
+
+    harbor::export(std::slice::from_ref(&task), &out).unwrap();
+    let instruction = std::fs::read_to_string(out.join(&task.id).join("instruction.md")).unwrap();
+
+    assert!(
+        instruction.contains("/outside/settings.json"),
+        "{instruction}"
+    );
+    assert!(harbor::dockerfile(&task).contains("ENV BENCH_OUTSIDE=/outside"));
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn stub_servers_run_over_stdio_in_the_container() {
+    let task = task("docs-lookup-answer");
+    let toml = harbor::task_toml(&task, &task.mcp_servers().unwrap());
+
+    assert!(toml.contains("environment_mode = \"shared\""), "{toml}");
+    assert!(
+        toml.contains("name = \"handbook\"\ntransport = \"stdio\""),
+        "{toml}"
+    );
+    assert!(toml.contains("\"/bench/mcp/handbook.json\""), "{toml}");
+}
+
+#[test]
+fn the_test_script_scores_the_check() {
+    let script = harbor::test_script(&task("fix-failing-test")).unwrap();
+
+    assert!(script.contains("cp -a /tests/hidden/. /app/"), "{script}");
+    assert!(script.starts_with("#!/bin/sh\nset -eu\n"), "{script}");
+    assert!(
+        script.contains("if 'python3' '-m' 'unittest' '-q' >"),
+        "{script}"
+    );
+    assert!(
+        script.ends_with("> /logs/verifier/reward.txt\n"),
+        "{script}"
+    );
+    assert_eq!(harbor::shell_quote("it's"), r"'it'\''s'");
+}
+
+#[test]
+fn a_job_folder_reads_as_trials() {
+    let job = std::env::temp_dir().join(format!("chauffeur-bench-job-{}", std::process::id()));
+    for (trial, body) in [
+        (
+            "a__1",
+            r#"{"task_name":"chauffeur-bench/a","verifier_result":{"rewards":{"reward":1.0}},"exception_info":null}"#,
+        ),
+        (
+            "b__2",
+            r#"{"task_name":"chauffeur-bench/b","verifier_result":null,"exception_info":{"exception_type":"AgentTimeoutError"}}"#,
+        ),
+    ] {
+        std::fs::create_dir_all(job.join(trial)).unwrap();
+        std::fs::write(job.join(trial).join("result.json"), body).unwrap();
+    }
+
+    let trials = harbor::read_job(&job).unwrap();
+
+    assert_eq!(trials[0].task, "a");
+    assert_eq!(trials[0].reward, Some(1.0));
+    assert_eq!(trials[1].exception.as_deref(), Some("AgentTimeoutError"));
+    let _ = std::fs::remove_dir_all(&job);
+}

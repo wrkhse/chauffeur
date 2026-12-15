@@ -57,9 +57,31 @@ fn other_commands() {
     assert_eq!(
         parse(&["verify", "--tasks", "a"]).unwrap().command,
         Command::Verify {
-            tasks: Some(vec!["a".into()])
+            tasks: Some(vec!["a".into()]),
+            harbor: None,
+            parallel: 4,
         }
     );
+    assert_eq!(
+        parse(&["verify", "--harbor", "harbor", "--parallel", "2"])
+            .unwrap()
+            .command,
+        Command::Verify {
+            tasks: None,
+            harbor: Some("harbor".into()),
+            parallel: 2,
+        }
+    );
+    assert_eq!(
+        parse(&["export", "--out", "x", "--tasks", "a"])
+            .unwrap()
+            .command,
+        Command::Export {
+            tasks: Some(vec!["a".into()]),
+            out: PathBuf::from("x"),
+        }
+    );
+    assert!(parse(&["export"]).is_err());
     assert_eq!(
         parse(&["report", "out"]).unwrap().command,
         Command::Report {

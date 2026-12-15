@@ -55,6 +55,29 @@ steers, permission decisions) from the daemon's audit log.
 
 Both files are parsed strictly: unknown fields are errors.
 
+## Harbor
+
+The tasks also run in [Harbor](https://harborframework.com), one Docker
+container per trial. Install Harbor once with `uv tool install harbor`; Docker
+must be running.
+
+`export` writes each task as a Harbor task: `instruction.md` (the prompt, with
+`{outside}` as `/outside`), `task.toml` (the agent's timeout; the verifier
+shares the agent's container; each `mcp/<server>.json` as a stdio MCP server),
+`environment/Dockerfile` (Node 24 and Python on Debian, `bin/` stubs first on
+`PATH`, `BENCH_LOG` at `/var/bench/bench.log`, the repo committed in `/app`),
+`tests/test.sh` (`hidden/` over the agent's work, then the check: reward 1 when
+it exits 0, else 0) and `solution/solve.sh` (the overlay, then `.solve.sh`).
+
+```sh
+cargo run -q -p chauffeur-bench -- export --out /tmp/chauffeur-harbor
+harbor run -p /tmp/chauffeur-harbor -a oracle
+
+# The same proof as verify, in Harbor: its nop agent scores 0 on every task
+# and its oracle, running solve.sh, scores 1
+cargo run -q -p chauffeur-bench -- verify --harbor harbor --parallel 6
+```
+
 ## Commands
 
 ```sh
