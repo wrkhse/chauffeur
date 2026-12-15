@@ -15,7 +15,11 @@ pub const USAGE: &str = "usage: chauffeur-bench [--root DIR] <command>
 
 commands:
   list                                   tasks (id, tags) and variants
-  verify [--tasks a,b]                   check fails unsolved, passes solved
+  verify [--tasks a,b] [--harbor BIN] [--parallel 4]
+                                         check fails unsolved, passes solved;
+                                         with --harbor (such as `harbor`), in
+                                         Harbor: nop scores 0, oracle 1
+  export --out DIR [--tasks a,b]         write the tasks as Harbor tasks under DIR
   run [--tasks a,b] [--variants a,b] [--repeats 3] [--parallel 2]
       [--model openai/gpt-6-luna] [--out DIR] [--chauffeur BIN] [--opencode BIN]
   prompt [--variants a,b] [--repeats 1] [--model M] [--out DIR] [--parallel 2]
@@ -44,6 +48,15 @@ pub enum Command {
     List,
     Verify {
         tasks: Option<Vec<String>>,
+        /// The Harbor program, to verify in Harbor instead of locally.
+        harbor: Option<String>,
+        /// Harbor trials at once.
+        parallel: usize,
+    },
+    /// Write the tasks as Harbor tasks.
+    Export {
+        tasks: Option<Vec<String>>,
+        out: PathBuf,
     },
     Run(RunOptions),
     /// A `run` of the built-in `prompt/` task; `tasks` is unused.
@@ -83,8 +96,22 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
         ("verify", []) => (
             Command::Verify {
                 tasks: flags.get("tasks").map(|value| csv(value)),
+                harbor: flags.get("harbor").cloned(),
+                parallel: number(&flags, "parallel", 4)?,
             },
-            &["tasks"],
+            &["tasks", "harbor", "parallel"],
+        ),
+        ("export", []) => (
+            Command::Export {
+                tasks: flags.get("tasks").map(|value| csv(value)),
+                out: flags.get("out").map(PathBuf::from).ok_or_else(|| {
+                    format!(
+                        "export needs --out DIR
+{USAGE}"
+                    )
+                })?,
+            },
+            &["tasks", "out"],
         ),
         ("run", []) => (Command::Run(run_options(&flags, 3)?), RUN_FLAGS),
         ("prompt", []) => (Command::Prompt(run_options(&flags, 1)?), &RUN_FLAGS[1..]),

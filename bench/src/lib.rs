@@ -7,6 +7,7 @@ pub mod clock;
 pub mod daemon;
 pub mod events;
 pub mod fsutil;
+pub mod harbor;
 pub mod inputs;
 pub mod jobs;
 pub mod judges;
