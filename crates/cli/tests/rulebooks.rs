@@ -19,7 +19,7 @@ fn shipped_rules_and_rulebooks_validate_through_the_cli() {
             let path = file.unwrap().path();
             if path
                 .extension()
-                .is_some_and(|extension| extension == "json")
+                .is_some_and(|extension| extension == "json" || extension == "js")
             {
                 let output = validate(&path);
                 assert!(

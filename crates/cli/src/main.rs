@@ -119,6 +119,22 @@ fn print_rule(rule: &chauffeur_capability_rules::Rule) {
 /// was accepted.
 fn validate_skill(path: &str) -> Result<(), String> {
     let bytes = read_bounded(path, MAX_SIGNAL_BYTES)?;
+
+    if Path::new(path)
+        .extension()
+        .is_some_and(|extension| extension == "js")
+    {
+        let name = Path::new(path)
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let source = String::from_utf8(bytes).map_err(|error| format!("{path}: {error}"))?;
+        let rule = chauffeur_capability_rules::Rule::from_js(&name, &source)
+            .map_err(|error| format!("{path}: {error}"))?;
+
+        print_rule(&rule);
+
+        return Ok(());
+    }
     let value: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|error| format!("{path}: {error}"))?;
 

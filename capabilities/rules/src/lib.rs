@@ -134,6 +134,8 @@ pub struct Rules {
     /// The latest project-rule error, logged once until it changes.
     project_error: Option<String>,
     books: Books,
+    /// JavaScript rule errors already logged.
+    script_errors: HashSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -164,6 +166,7 @@ impl Rules {
             fired: HashMap::new(),
             project_error: None,
             books: Books::new(Vec::new(), false),
+            script_errors: HashSet::new(),
         }
     }
 
@@ -240,6 +243,10 @@ impl Rules {
             .filter(|rule| self.histories.admits(&rule.when, agent, workspace))
             .filter(|rule| self.may_fire(agent, rule, signal.at))
             .collect();
+        let rules: Vec<Rule> = rules
+            .into_iter()
+            .filter(|rule| self.admits_code(rule, signal, workspace))
+            .collect();
         let texts = &self.config.texts;
         let judges = rules.into_iter().map(|rule| {
             let steps = rule
@@ -260,6 +267,33 @@ impl Rules {
         });
 
         Judgment::all(judges.collect()).map(|held| held.into_iter().flatten().collect())
+    }
+
+    /// Whether a JavaScript rule's `admit` admits this signal. An error is
+    /// logged once per rule and message, and admits nothing.
+    fn admits_code(&mut self, rule: &Rule, signal: &Signal, workspace: &str) -> bool {
+        if rule.script.is_none() {
+            return true;
+        }
+
+        let mut facts = self
+            .histories
+            .facts(&signal.agent_id, workspace, rule.when.history);
+        if let (Some(facts), serde_json::Value::Object(call)) =
+            (facts.as_object_mut(), signal_facts(&signal.kind))
+        {
+            facts.extend(call);
+        }
+
+        rule.admits(&facts).unwrap_or_else(|error| {
+            if self.script_errors.len() >= MAX_FIRED {
+                self.script_errors.clear();
+            }
+            if self.script_errors.insert(error.clone()) {
+                eprintln!("chauffeur: rule {}: {error}", rule.id);
+            }
+            false
+        })
     }
 
     fn record_fired(&mut self, agent: &str, rule: &Rule, at: u64) {
@@ -552,6 +586,42 @@ fn admits_signal(gate: &Gate, kind: &SignalKind) -> bool {
                 .result_includes
                 .iter()
                 .any(|text| contains(result, text)))
+}
+
+/// What the signal itself tells a JavaScript rule's `admit`: the call and
+/// its result for a tool result, the request and closing message and the
+/// todo list's state at a turn end, and the kind of session either way.
+fn signal_facts(kind: &SignalKind) -> serde_json::Value {
+    match kind {
+        SignalKind::ToolResult {
+            tool,
+            ok,
+            input,
+            evidence,
+            subagent,
+            ..
+        } => serde_json::json!({
+            "trigger": Trigger::ToolResult,
+            "tool": tool,
+            "ok": ok,
+            "input": input,
+            "result": evidence,
+            "session_kind": SessionKind::of(*subagent),
+        }),
+        SignalKind::TurnEnd {
+            user_request,
+            summary,
+            subagent,
+            ..
+        } => serde_json::json!({
+            "trigger": Trigger::TurnEnd,
+            "user_request": user_request,
+            "summary": summary,
+            "todos": TodoState::of(todos_of(kind)),
+            "session_kind": SessionKind::of(*subagent),
+        }),
+        _ => serde_json::json!({}),
+    }
 }
 
 fn question_id(rule: &Rule, step: &Step) -> String {

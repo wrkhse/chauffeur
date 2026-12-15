@@ -520,7 +520,9 @@ A signal delivers at most two rules, highest priority first, chosen after
 every round. A failed judgment confirms nothing new; rules an earlier round
 confirmed still deliver.
 
-Rules come from three places. `skills/rules/` ships thirteen: nine steers
+Rules come from three places. `skills/rules/` ships fifteen, written as
+JavaScript modules whose `admit` code holds their exact gates (a rule may also
+be JSON; see `skills/README.md`). Among them are nine steers
 (hand-rolled patch scripts, shell searches the grep tool would do, `cat` to
 read files, a cheaper model for routine subagents, a dependency's source before
 its docs, and X, Slack, Jira, or GitHub through a browser, handing over `twitter-cli`, `slack-cli`, and
@@ -538,7 +540,7 @@ folder. An ID must be unique across both folders, so a personal rule never
 silently replaces a shipped one. Shipped and personal `turn_end` rules run
 only when the daemon has `CHAUFFEUR_IDLE_STEERING=true`.
 
-A project keeps its own in `.chauffeur/rules/*.json`, read at each tool result
+A project keeps its own in `.chauffeur/rules/` (`*.json` or `*.js`), read at each tool result
 and turn end from the Git worktree root down to the session's directory; a
 sibling repository's rules never apply, and a symlinked folder or file is
 rejected. A project rule cannot reuse a shipped rule's ID. The HPDP Overlay
