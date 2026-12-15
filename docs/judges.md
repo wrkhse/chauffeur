@@ -8,7 +8,7 @@ reasonings and returns a ruling for each. Three kinds ship:
 | ------------ | ---------------------------------------------- | ---------------------------------------------- |
 | `system_one` | a fast hosted classifier: Jev or SubQ          | typed questions (yes/no, choice, score)        |
 | `system_two` | a general-purpose LLM that reasons             | reasonings over evidence, to a schema          |
-| `facts`      | plain code, no model                           | yes/no questions, from the facts they carry    |
+| `facts`      | JavaScript rules, no model                     | yes/no questions, from the facts they carry    |
 
 A capability never knows which judge answered. Each question carries its
 facts (named whole numbers, such as `idle_seconds`) beside its wording, so a
@@ -21,17 +21,20 @@ unless `routes` in [`skills/config/judge.json`](../skills/config/judge.json)
 names another judge for its ID (`capability/question`):
 
 ```json
-{
-  "routes": { "model-router/renew_context": "facts" },
-  "facts": {
-    "model-router/renew_context": {
-      "all": [
-        { "fact": "idle_seconds", "at_least": { "fact": "cache_seconds" } },
-        { "fact": "context_tokens", "at_least": { "fact": "context_budget" } }
-      ]
-    }
-  }
-}
+{ "routes": { "model-router/renew_context": "facts" } }
+```
+
+The `facts` judge answers each question by its rule, a JavaScript module like
+the shipped [`skills/facts/renew-context.js`](../skills/facts/renew-context.js):
+
+```js
+export default {
+  id: "model-router/renew_context",
+  answer(facts) {
+    const { idle_seconds, cache_seconds, context_tokens, context_budget } = facts;
+    return idle_seconds >= cache_seconds && context_tokens >= context_budget;
+  },
+};
 ```
 
 The model router computes `context_budget` from `renewal.budget` in
@@ -40,15 +43,18 @@ The model router computes `context_budget` from `renewal.budget` in
 `cache_seconds` is the model's `cache.ttl` as the user set it in the host,
 else `renewal.cache_seconds` for its provider.
 
-- A `facts` rule holds when `all` (or `any`) of its conditions hold. A
-  condition compares one fact `at_least` or `at_most` a number, or another
-  fact scaled by `times`. A holding rule answers yes with certainty; otherwise
-  no. A question with no rule, or missing a fact its rule reads, goes
-  unanswered, and its capability applies its usual failure posture.
-- Your `~/.config/chauffeur/judge.json` can add routes and rules or replace one
+- `answer(facts)` returning `true` or `false` is a certain yes or no. `null`, an
+  error, or reading a fact the question lacks leaves the question unanswered,
+  and its capability applies its usual failure posture. Read every fact
+  before combining them, as above: `a && facts.b` never reads `b` when `a`
+  is false, so a question lacking `b` gets a certain no instead. Rules run in the same
+  QuickJS sandbox as JavaScript rules (no I/O, 16 MiB, 50 ms).
+- Your `~/.config/chauffeur/judge.json` can add routes or replace one
   (`{ "routes": { "model-router/renew_context": "system_one" } }` hands the
-  question back to Jev). A route to an unknown judge, or to `facts` without a
-  rule, stops the daemon with an error naming it. Edits apply without a restart.
+  question back to Jev), and `~/.config/chauffeur/facts/*.js` add rules or
+  replace a shipped one with the same `id`. A route to an unknown judge, or to
+  `facts` without a rule, stops the daemon with an error naming it, as does
+  the old JSON `facts` block in `judge.json`. Edits apply without a restart.
 - The engine runs the facts judge itself while it plans a round, with no I/O:
   a signal whose questions all go to it never waits on a model, and a System
   One failure does not lose its answers. System One and System Two run on the
