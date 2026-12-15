@@ -33,7 +33,8 @@ def parse_daemon_env(raw: str | Mapping[str, object] | None) -> dict[str, str]:
             raise ValueError(f"daemon_env: {name} is not a Chauffeur setting (CHAUFFEUR_*) or {', '.join(RUST_ENV)}")
         if isinstance(value, (dict, list)) or value is None:
             raise ValueError(f"daemon_env: {name} must be a string, number or boolean")
-    return {name: str(value) for name, value in env.items()}
+    # JSON's spelling, so a boolean reads as true or false, not Python's True.
+    return {name: value if isinstance(value, str) else json.dumps(value) for name, value in env.items()}
 
 
 def daemon_env(variant: Mapping[str, str], fixed: Mapping[str, str]) -> dict[str, str]:
