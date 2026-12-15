@@ -294,7 +294,7 @@ chauffeur audit --follow --brief  # new decisions as they happen, one short line
 | `CHAUFFEUR_RANKING`       | `bm25`; how skills are ranked so each prompt judges the closest few: `bm25` (shared words, in the daemon), `embeddings`, or `off`                                                |
 | `CHAUFFEUR_EMBEDDINGS`    | `http://127.0.0.1:18791`; the loopback embedding service `CHAUFFEUR_RANKING=embeddings` uses; skill vectors are kept in `CHAUFFEUR_STATE_DIR/skill-vectors.json` across restarts |
 
-Rules, rulebooks, and permission contracts are strict JSON in [`skills/`](skills):
+Rules and permission contracts are JavaScript modules (strict JSON still loads), and rulebooks strict JSON, in [`skills/`](skills):
 
 - [`skills/README.md`](skills/README.md) documents each format.
 - `chauffeur skill validate PATH` checks a file.
