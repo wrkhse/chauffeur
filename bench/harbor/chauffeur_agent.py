@@ -38,6 +38,12 @@ URL = f"http://127.0.0.1:{PORT}"
 # them exactly, so a bump there reaches the trials.
 PLUGIN_PACKAGE = Path(__file__).resolve().parents[2] / "adapters" / "opencode"
 PLUGIN_UPLOAD = "/tmp/chauffeur-plugin"
+# The npm that ships with Node, not the first on PATH: a task may stub npm out
+# (project-package-manager does, to test the agent's choice of tool).
+NPM = (
+    'node "$(dirname "$(readlink -f "$(command -v node)")")'
+    '/../lib/node_modules/npm/bin/npm-cli.js"'
+)
 HEALTH_WAIT_SECONDS = 30
 
 
@@ -143,5 +149,5 @@ class ChauffeurOpenCode(OpenCodeV2):
             f"{command} && mkdir -p {folder}/plugins "
             f"&& ln -sf {PREFIX}/share/chauffeur/dist/index.mjs {folder}/plugins/chauffeur.js "
             f"&& cp {PLUGIN_UPLOAD}/package.json {PLUGIN_UPLOAD}/package-lock.json {folder}/ "
-            f"&& (cd {folder} && npm ci --omit=dev --ignore-scripts --silent --no-audit --no-fund)"
+            f"&& (cd {folder} && {NPM} ci --omit=dev --ignore-scripts --silent --no-audit --no-fund)"
         )
