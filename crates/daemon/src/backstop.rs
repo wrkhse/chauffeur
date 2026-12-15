@@ -137,7 +137,10 @@ mod tests {
         assert_eq!(decided(&backstop, "terraform apply"), "confirm");
         assert_eq!(decided(&backstop, "cargo build"), "pass");
         // The shipped list and your list still apply.
-        assert_eq!(decided(&backstop, "echo -----BEGIN PRIVATE KEY----- > k"), "block");
+        assert_eq!(
+            decided(&backstop, "echo -----BEGIN PRIVATE KEY----- > k"),
+            "block"
+        );
         assert_eq!(decided(&backstop, "make deploy prod"), "confirm");
         assert_eq!(
             backstop.veto(&shell("rm -rf /srv")),
