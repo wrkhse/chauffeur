@@ -109,7 +109,8 @@ pub fn estimate(dir: &Path, prices: Prices) -> Result<Estimate, String> {
 /// Trials in `dir` and its folders, a few levels down (a `harbor-run` folder's
 /// trials sit at `jobs/<job>/<trial>`); links are not followed.
 fn trials_under(dir: &Path, depth: usize) -> Result<Vec<Trial>, String> {
-    let mut found = harbor::read_job(dir).unwrap_or_default();
+    // A malformed trial fails the estimate rather than leaving it out.
+    let mut found = harbor::read_job(dir)?;
     if depth == 0 {
         return Ok(found);
     }
@@ -228,6 +229,9 @@ pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
 
     let dir = &options.out;
     harbor::export(&tasks, &dir.join("tasks"))?;
+    // Written before the first job, so a run stopped in it leaves this run's
+    // plan rather than an earlier one's.
+    write_plan(dir, &plan)?;
     let mut spent = 0.0;
     let mut per_job = estimate
         .as_ref()
@@ -259,10 +263,17 @@ pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
         plan.jobs.push(job);
         // A trial whose cost is unknown may have spent anything, so the cap
         // can no longer be held: the job counts, and the run stops.
+        // A task with no trial is a cost unknown too: Harbor may have run it.
         let unknown: Vec<&str> = trials
             .iter()
             .filter(|trial| options.prices.cost(&trial.usage).is_none())
             .map(|trial| trial.task.as_str())
+            .chain(
+                plan.tasks
+                    .iter()
+                    .filter(|task| !trials.iter().any(|trial| &trial.task == *task))
+                    .map(String::as_str),
+            )
             .collect();
         let cost: f64 = trials
             .iter()
@@ -271,7 +282,7 @@ pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
         spent += cost;
         if !unknown.is_empty() {
             plan.stopped = Some(format!(
-                "{name}: no cost for {} (no cost or tokens reported, or a --price-* missing), so the ${cap:.2} cap cannot be held; ${spent:.2} known spent",
+                "{name}: no cost for {} (no trial, no cost or tokens reported, or a --price-* missing), so the ${cap:.2} cap cannot be held; ${spent:.2} known spent",
                 unknown.join(", ")
             ));
             break;
@@ -296,7 +307,15 @@ pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
 #[must_use]
 pub fn secret_env(variants: &[Variant]) -> Option<(String, String)> {
     const JUDGES: [&str; 3] = ["TYPESAFE_", "SUBQ_", "FASTINO_"];
-    const SECRETS: [&str; 4] = ["KEY", "TOKEN", "SECRET", "PASSWORD"];
+    const SECRETS: [&str; 7] = [
+        "KEY",
+        "TOKEN",
+        "SECRET",
+        "PASS",
+        "CREDENTIAL",
+        "BEARER",
+        "AUTH",
+    ];
 
     variants.iter().find_map(|variant| {
         variant

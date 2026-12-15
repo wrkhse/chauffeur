@@ -468,6 +468,10 @@ fn a_variant_env_that_looks_like_a_credential_is_refused() {
         "GH_TOKEN",
         "my_secret",
         "DB_PASSWORD",
+        "SSH_PASSPHRASE",
+        "GOOGLE_CREDENTIALS",
+        "BEARER",
+        "HTTP_AUTH",
     ] {
         assert_eq!(
             harbor_run::secret_env(&[variant(name)]),
@@ -479,4 +483,57 @@ fn a_variant_env_that_looks_like_a_credential_is_refused() {
         harbor_run::secret_env(&[variant("CHAUFFEUR_HOST_SKILLS")]),
         None
     );
+}
+
+#[test]
+fn a_task_harbor_left_without_a_trial_stops_the_run_as_an_unknown_cost() {
+    let dir = scratch("harbor-missing");
+    let options = harbor_run::Options {
+        // The fake Harbor writes a trial for fix-failing-test only.
+        tasks: Some(vec!["fix-failing-test".into(), "answer-from-repo".into()]),
+        variants: Some(vec!["base".into()]),
+        trials: 1,
+        model: "m".into(),
+        parallel: 1,
+        out: dir.join("out"),
+        harbor: fake_harbor(&dir),
+        tarball: None,
+        max_usd: Some(1.0),
+        dry_run: false,
+        estimate_from: None,
+        prices: Prices::default(),
+    };
+    let pilot = dir.join("pilot");
+    write_job(&pilot, "p", &[("fix-failing-test", 1.0, 0.01)]);
+    let options = harbor_run::Options {
+        estimate_from: Some(pilot),
+        ..options
+    };
+    let _guard = HARBOR.lock().unwrap();
+    // SAFETY: tests in this binary that run Harbor read FAKE_AGENT only here, one at a time.
+    unsafe { std::env::set_var("FAKE_AGENT", r#"{"cost_usd":0.01}"#) };
+    harbor_run::run(Path::new(env!("CARGO_MANIFEST_DIR")), &options).unwrap();
+    let plan: Plan =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("out/plan.json")).unwrap()).unwrap();
+
+    assert!(
+        plan.stopped
+            .as_deref()
+            .is_some_and(|stopped| stopped.contains("no cost for answer-from-repo")),
+        "{plan:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_malformed_pilot_trial_fails_the_estimate() {
+    let dir = scratch("harbor-malformed");
+    write_job(&dir, "p", &[("a", 1.0, 0.01)]);
+    let bad = dir.join("jobs/p/b__x");
+    std::fs::create_dir_all(&bad).unwrap();
+    std::fs::write(bad.join("result.json"), "{ not json").unwrap();
+
+    let error = harbor_run::estimate(&dir, Prices::default()).unwrap_err();
+    assert!(error.contains("b__x/result.json"), "{error}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
