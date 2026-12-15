@@ -283,6 +283,9 @@ mod tests {
         same("ran", "running");
         same("built", "building");
         assert_ne!(stem("general"), stem("generate"));
+        // Porter2 joins these, as every Porter stemmer does; no skill in the
+        // bench catalog tells them apart, so the tables leave them be.
+        same("universe", "university");
         assert_eq!(stem("bus"), "bus");
         assert_eq!(stem("all"), "all");
     }
@@ -308,9 +311,27 @@ mod tests {
                 .collect()
         };
 
+        // An ask case's need, with the first skill it wants; cases wanting
+        // only tools are left out.
+        let cases = read("cases.json")
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|case| {
+                let skill = case["want"]
+                    .as_array()?
+                    .iter()
+                    .flat_map(|group| group.as_array().into_iter().flatten())
+                    .find_map(|want| want.as_str()?.strip_prefix("skill:"))?;
+
+                Some((case["need"].as_str()?.to_owned(), skill.to_owned()))
+            })
+            .collect();
+
         vec![
             ("ranking.json", pairs("ranking.json")),
             ("ranking-heldout.json", pairs("ranking-heldout.json")),
+            ("cases.json", cases),
         ]
     }
 
@@ -336,10 +357,12 @@ mod tests {
             })
             .collect();
 
-        // Snowball English with the irregular and short-form tables: 42 of 45
-        // and 27 of 30 first, 43 and 29 in the top three.
+        // Snowball English with the irregular and short-form tables: 42 of 45,
+        // 27 of 30 and 6 of 8 first; 43, 29 and 7 in the top three.
         for ((file, requests), (first, top3)) in
-            bench_requests().into_iter().zip([(42, 43), (27, 29)])
+            bench_requests()
+                .into_iter()
+                .zip([(42, 43), (27, 29), (6, 7)])
         {
             let ranks: Vec<usize> = requests
                 .iter()
