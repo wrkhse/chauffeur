@@ -19,6 +19,8 @@ Agent kwargs (`--ak`):
 """
 
 import json
+import os
+import re
 import shlex
 from pathlib import Path
 from typing import Any, override
@@ -36,6 +38,8 @@ URL = f"http://127.0.0.1:{PORT}"
 PLUGIN_PACKAGE = Path(__file__).resolve().parents[2] / "adapters" / "opencode"
 PLUGIN_UPLOAD = "/tmp/chauffeur-plugin"
 HEALTH_WAIT_SECONDS = 30
+# The judges' credentials, read from Harbor's own environment.
+JUDGE_ENV = ("TYPESAFE_", "SUBQ_", "FASTINO_")
 
 
 class ChauffeurOpenCodeOptions(OpenCodeV2Options):
@@ -57,6 +61,11 @@ class ChauffeurOpenCode(OpenCodeV2):
         self._overrides = Path(options.chauffeur_config).expanduser().resolve() if options.chauffeur_config else None
         raw = options.daemon_env
         self._daemon_env = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
+        # Names go into a shell assignment unquoted, so only plain names pass.
+        for name in self._daemon_env:
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+                raise ValueError(f"daemon_env: {name!r} is not an environment variable name")
+        self._daemon_env = {name: str(value) for name, value in self._daemon_env.items()}
 
     @staticmethod
     @override
@@ -74,7 +83,7 @@ class ChauffeurOpenCode(OpenCodeV2):
             return
 
         await environment.upload_file(self._tarball, "/tmp/chauffeur.tar.gz")
-        await self.exec_as_root(environment, command=f"mkdir -p {PLUGIN_UPLOAD} && chmod 777 {PLUGIN_UPLOAD}")
+        await self.exec_as_root(environment, command=f"mkdir -p {PLUGIN_UPLOAD} && chmod 755 {PLUGIN_UPLOAD}")
         for name in ("package.json", "package-lock.json"):
             await environment.upload_file(PLUGIN_PACKAGE / name, f"{PLUGIN_UPLOAD}/{name}")
         await self.exec_as_root(
@@ -105,7 +114,7 @@ class ChauffeurOpenCode(OpenCodeV2):
                 f"> {log} 2>&1 < /dev/null & "
                 f"for _ in $(seq {HEALTH_WAIT_SECONDS * 5}); do "
                 f"node -e \"fetch('{URL}/rpc',{{method:'POST',headers:{{'content-type':'application/json'}},"
-                f"body:JSON.stringify({{id:1,method:'health',params:{{}}}})}})"
+                f"body:JSON.stringify({{id:1,method:'health',params:{{}}}}),signal:AbortSignal.timeout(1000)}})"
                 f".then(r=>process.exit(r.ok?0:1),()=>process.exit(1))\" && exit 0; sleep 0.2; done; "
                 f"cat {log}; exit 1"
             ),
@@ -113,12 +122,12 @@ class ChauffeurOpenCode(OpenCodeV2):
         )
 
     def _forwarded_env(self) -> dict[str, str]:
-        """The judges' credentials the daemon needs, from the agent's env."""
-        return {
-            name: value
-            for name, value in self._extra_env.items()
-            if name.startswith(("TYPESAFE_", "SUBQ_", "FASTINO_", "CHAUFFEUR_"))
-        }
+        """The judges' credentials from Harbor's own environment, so no secret
+        goes on a command line, then judge and Chauffeur settings from the
+        agent's env (--ae), which win."""
+        host = {name: value for name, value in os.environ.items() if name.startswith(JUDGE_ENV)}
+        extra = {name: value for name, value in self._extra_env.items() if name.startswith((*JUDGE_ENV, "CHAUFFEUR_"))}
+        return {**host, **extra}
 
     @override
     def _runtime_env(self) -> dict[str, str]:
