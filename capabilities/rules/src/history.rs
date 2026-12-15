@@ -78,6 +78,31 @@ impl Histories {
         tools
     }
 
+    /// What `agent` did in `history`'s window, as a JavaScript rule's
+    /// `admit` sees it: the tools it called, sorted, the session's events, and
+    /// the status and source they imply.
+    #[must_use]
+    pub fn facts(&self, agent: &str, workspace: &str, window: History) -> serde_json::Value {
+        let history = self.0.get(agent);
+        let none = HashSet::new();
+        let tools = match (window, history) {
+            (History::Turn, Some(history)) if history.workspace == workspace => &history.turn,
+            (History::Session, Some(history)) => &history.session,
+            _ => &none,
+        };
+        let hooks = history.map_or(&[][..], |history| history.hooks.as_slice());
+        let (status, source) = derive(history.map_or(&none, |history| &history.session), hooks);
+        let mut called: Vec<&String> = tools.iter().collect();
+
+        called.sort();
+        serde_json::json!({
+            "tools_called": called,
+            "hooks": hooks,
+            "status": status,
+            "source": source,
+        })
+    }
+
     /// Whether `gate` admits `agent` in `workspace`.
     #[must_use]
     pub fn admits(&self, gate: &Gate, agent: &str, workspace: &str) -> bool {

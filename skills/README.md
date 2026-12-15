@@ -111,6 +111,38 @@ every rule a session there would load.
 IDs are 1–64 characters of `[a-z0-9_-]`; questions and text are at most 1 KiB; a
 directory holds at most 64 rules, a project at most 32.
 
+### Rules as JavaScript
+
+A rule may be a `.js` file instead: an ES module whose default export holds
+the same fields, and may add `admit(facts)`, code that must return `true` for
+the rule to be judged. With `admit`, `steps` may be empty: the code decides
+alone and Jev is not asked. The shipped rules are written this way.
+
+```js
+export default {
+  schema_version: 2,
+  id: "rerun-failures",
+  name: "Rerun only the failures",
+  on: "tool_result",
+  when: { tools: ["shell"] },
+  steps: [],
+  then: { delivery: "steer", text: "Rerun only the failing tests." },
+  cooldown_seconds: 60,
+  admit(facts) {
+    return facts.input.includes("cargo test") && /\d+ tests? failed/.test(facts.result);
+  },
+};
+```
+
+`facts` holds what the `when` gates read: `tools_called` (in the rule's
+`history` window), `hooks`, `status`, `source` and `session_kind`; for a tool
+result, `tool`, `ok`, `input` and `result` (clipped, both ends kept); at a turn
+end, `user_request`, `summary` and `todos` (`none`, `open` or `done`). `when.tools`
+and `when.history` stay data, and the other `when` gates still work beside
+`admit`. Each call runs in a fresh QuickJS sandbox with no I/O and no imports,
+16 MiB of memory and 50 ms; an error, a timeout or a non-boolean answer is
+logged and admits nothing. A file is at most 16 KiB.
+
 ### Optional System Two review
 
 A turn-end step may carry `review`. It is off unless `enabled` is true:
