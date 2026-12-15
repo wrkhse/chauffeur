@@ -159,7 +159,7 @@ impl Ranker {
                     return;
                 };
 
-                crate::lexical::order(&query, &catalog)
+                crate::lexical::ranked(&query, &catalog)
             }
             Self::Embeddings(inner) => {
                 let Some((query, catalog)) = inner.state().subjects.subject(signal) else {
@@ -170,14 +170,21 @@ impl Ranker {
                 else {
                     return;
                 };
+                // Every skill has a similarity to the request.
+                let matched = order.len();
 
-                order
+                (order, matched)
             }
         };
 
         match &mut signal.kind {
-            SignalKind::UserMessage { ranking, .. } | SignalKind::AgentRequest { ranking, .. } => {
-                *ranking = order;
+            SignalKind::UserMessage {
+                ranking, matched, ..
+            }
+            | SignalKind::AgentRequest {
+                ranking, matched, ..
+            } => {
+                (*ranking, *matched) = order;
             }
             _ => {}
         }
@@ -557,6 +564,7 @@ mod tests {
                 code_mode: Vec::new(),
                 workspace: String::new(),
                 ranking: Vec::new(),
+                matched: 0,
             },
         }
     }
@@ -661,6 +669,7 @@ mod tests {
                     tools: Vec::new(),
                     code_mode: Vec::new(),
                     ranking: Vec::new(),
+                    matched: 0,
                 },
                 ..prompt("")
             },
@@ -692,6 +701,11 @@ mod tests {
 
         ranker.rank(&mut first).await;
         assert_eq!(ranking(&first)[0], "vitest");
+        // Only vitest shares a word ("tests") with the prompt.
+        assert!(matches!(
+            first.kind,
+            SignalKind::UserMessage { matched: 1, .. }
+        ));
 
         let mut follow_up = prompt("yes, do it");
 
@@ -705,6 +719,7 @@ mod tests {
                 tools: Vec::new(),
                 code_mode: Vec::new(),
                 ranking: Vec::new(),
+                matched: 0,
             },
             ..prompt("")
         };

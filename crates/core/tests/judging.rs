@@ -161,6 +161,7 @@ fn a_signal_the_capability_does_not_judge_is_skipped() {
             tools: Vec::new(),
             code_mode: Vec::new(),
             ranking: Vec::new(),
+            matched: 0,
         },
         ..turn_end()
     };

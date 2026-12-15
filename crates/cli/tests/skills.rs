@@ -64,6 +64,12 @@ impl Fixture {
             .unwrap(),
         )
         .unwrap();
+        // Jev attaches skills here, so a prompt's skill files are fetched.
+        std::fs::write(
+            self.root.join("config/skill-exposure.json"),
+            r#"{ "pick": "judge" }"#,
+        )
+        .unwrap();
     }
 
     fn start(&mut self) -> String {
@@ -315,6 +321,7 @@ async fn a_configured_remote_skill_is_available_to_clients_and_hot_reloads_witho
                 code_mode: Vec::new(),
                 workspace: String::new(),
                 ranking: Vec::new(),
+                matched: 0,
             },
         })
         .await

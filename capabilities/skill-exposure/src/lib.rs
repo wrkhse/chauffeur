@@ -1,5 +1,8 @@
-//! Skill exposure: on each user message, and when the agent asks for help
-//! itself, System One judges every offered skill in one call and each one the
+//! Skill exposure. By default (`pick: agent`) the agent picks: each user
+//! message, and each request the agent makes itself, lists the closest few
+//! skills sharing a word with it, with their descriptions, for the agent to
+//! load with the skill tool. With `pick: judge`, on each user message and
+//! request System One judges every offered skill in one call and each one the
 //! request needs is attached. After tool results and at turn end it picks at
 //! most one hand-over, in case the agent lost track, such as driving a
 //! browser where a dedicated skill exists. Run it as
@@ -22,7 +25,7 @@ use chauffeur_core::{
     SecondOpinion, Signal, SignalKind, Situation,
 };
 
-pub use config::{Budget, Drift, Ranking, SkillExposureConfig, SkillTexts};
+pub use config::{Budget, Drift, Pick, Ranking, SkillExposureConfig, SkillTexts};
 
 pub const ID: &str = "skill-exposure";
 /// The drift option that hands over nothing.
@@ -55,6 +58,9 @@ struct Agent {
     /// The latest prompt's skills, most similar first, when the daemon ranked them.
     #[serde(default)]
     ranking: Vec<String>,
+    /// Skills already listed for the agent to pick in this context.
+    #[serde(default)]
+    offered: HashSet<String>,
 }
 
 impl Agent {
@@ -91,19 +97,21 @@ impl Agent {
     }
 }
 
-/// The skills to attach, and for an agent's request that none serves, the
-/// closest ones, to name without attaching.
+/// The skills to attach; for an agent's request that none serves, the
+/// closest ones, to name without attaching; and the skills to list for the
+/// agent to pick.
 #[derive(Debug, Default, PartialEq)]
 pub struct Picked {
     pub skills: Vec<String>,
     pub closest: Vec<String>,
+    pub offered: Vec<String>,
 }
 
 impl Picked {
     fn skills(skills: Vec<String>) -> Self {
         Self {
             skills,
-            closest: Vec::new(),
+            ..Self::default()
         }
     }
 }
@@ -130,6 +138,41 @@ impl SkillExposure {
         }
 
         self.agents.entry(agent_id.to_string()).or_default()
+    }
+
+    /// The closest `offer` skills sharing a word with the prompt or request,
+    /// for the agent to pick; a prompt leaves out ones already listed.
+    fn offer(&self, signal: &Signal) -> Option<Picked> {
+        let (ranking, matched) = match &signal.kind {
+            SignalKind::UserMessage {
+                ranking, matched, ..
+            }
+            | SignalKind::AgentRequest {
+                ranking, matched, ..
+            } => (ranking, *matched),
+            _ => return None,
+        };
+        let agent = self.agents.get(&signal.agent_id)?;
+        let prompt = matches!(signal.kind, SignalKind::UserMessage { .. });
+        let close: HashSet<&str> = ranking.iter().take(matched).map(String::as_str).collect();
+        let mut offerable: Vec<&CatalogEntry> = agent
+            .offerable()
+            .into_iter()
+            .filter(|skill| close.contains(skill.id.as_str()))
+            .filter(|skill| !(prompt && agent.offered.contains(&skill.id)))
+            .collect();
+
+        offerable.sort_by_key(|skill| fanout::rank(ranking, &skill.id));
+        let offered: Vec<String> = offerable
+            .into_iter()
+            .take(self.config.offer)
+            .map(|skill| skill.id.clone())
+            .collect();
+
+        (!offered.is_empty()).then(|| Picked {
+            offered,
+            ..Picked::default()
+        })
     }
 
     /// The pinned and closest-ranked skills, judged in one round.
@@ -178,8 +221,8 @@ impl SkillExposure {
                         .collect();
 
                     return Judgment::done(Picked {
-                        skills: Vec::new(),
                         closest,
+                        ..Picked::default()
                     });
                 }
 
@@ -287,21 +330,40 @@ impl Judged for SkillExposure {
     fn judge(&mut self, _: &Situation, signal: &Signal) -> Option<Judgment<Picked>> {
         match &signal.kind {
             SignalKind::UserMessage {
-                skills, ranking, ..
+                skills,
+                ranking,
+                first_in_context,
+                ..
             } => {
+                let agent = self.agent(&signal.agent_id);
+                // What was listed stays in this context until a new one starts.
+                let offered = if *first_in_context {
+                    HashSet::new()
+                } else {
+                    std::mem::take(&mut agent.offered)
+                };
+
                 // The host lists only skills not yet attached in this context.
-                *self.agent(&signal.agent_id) = Agent {
+                *agent = Agent {
                     skills: skills.clone(),
                     ranking: ranking.clone(),
+                    offered,
                     ..Agent::default()
                 };
 
-                self.fan_out(signal)
-                    .map(|judgment| judgment.map(Picked::skills))
+                match self.config.pick {
+                    Pick::Agent => self.offer(signal).map(Judgment::done),
+                    Pick::Judge => self
+                        .fan_out(signal)
+                        .map(|judgment| judgment.map(Picked::skills)),
+                }
             }
-            SignalKind::AgentRequest { .. } => self.request(signal),
+            SignalKind::AgentRequest { .. } => match self.config.pick {
+                Pick::Agent => self.offer(signal).map(Judgment::done),
+                Pick::Judge => self.request(signal),
+            },
             SignalKind::ToolResult { .. } | SignalKind::TurnEnd { .. }
-                if self.drift_due(signal) =>
+                if self.config.pick == Pick::Judge && self.drift_due(signal) =>
             {
                 self.drift(signal)
                     .map(|judgment| judgment.map(Picked::skills))
@@ -314,9 +376,17 @@ impl Judged for SkillExposure {
     /// budget and count; one that does not fit is skipped for a smaller one.
     /// The closest skills are named, not attached.
     fn act(&mut self, signal: &Signal, picked: Picked) -> Vec<Effect> {
-        let Picked { skills, closest } = picked;
+        let Picked {
+            skills,
+            closest,
+            offered,
+        } = picked;
         let budget = self.config.budget;
         let texts = &self.config.texts;
+        let listing = (!offered.is_empty())
+            .then(|| self.agents.get(&signal.agent_id))
+            .flatten()
+            .map(|agent| offer(signal, &agent.skills, &offered, texts));
         let suggestion = (!closest.is_empty()).then(|| Effect::Suggest {
             agent_id: signal.agent_id.clone(),
             names: closest
@@ -347,11 +417,13 @@ impl Judged for SkillExposure {
         }
 
         agent.attached.extend(chosen.iter().cloned());
+        agent.offered.extend(offered);
 
         chosen
             .iter()
             .map(|skill| context(signal, skill, &self.config.texts))
             .chain(suggestion)
+            .chain(listing)
             .collect()
     }
 }
@@ -387,6 +459,47 @@ fn context(signal: &Signal, skill: &str, texts: &SkillTexts) -> Effect {
         label: texts.label.render(&[("skill", skill)]),
         skills: vec![skill.to_string()],
         text,
+    }
+}
+
+/// The listed skills with their descriptions: with the user's message, or as
+/// the answer to the agent's request.
+fn offer(
+    signal: &Signal,
+    catalog: &[CatalogEntry],
+    offered: &[String],
+    texts: &SkillTexts,
+) -> Effect {
+    let items: Vec<String> = offered
+        .iter()
+        .filter_map(|id| catalog.iter().find(|skill| skill.id == *id))
+        .map(|skill| {
+            texts.offer_item.render(&[
+                ("skill", skill.id.as_str()),
+                ("description", skill.description.as_str()),
+            ])
+        })
+        .collect();
+    let items = items.join(
+        "
+",
+    );
+    let (delivery, text) = match &signal.kind {
+        SignalKind::AgentRequest { need, .. } => (
+            Delivery::Steer,
+            texts
+                .request_offer
+                .render(&[("need", need), ("skills", &items)]),
+        ),
+        _ => (Delivery::Prompt, texts.offer.render(&[("skills", &items)])),
+    };
+
+    Effect::Context {
+        agent_id: signal.agent_id.clone(),
+        delivery,
+        label: texts.offer_label.as_str().to_string(),
+        skills: Vec::new(),
+        text: Some(text),
     }
 }
 

@@ -12,7 +12,7 @@ import { installPermission } from "./permission.js"
 import { installRulebooks } from "./rulebooks.js"
 import { installRemoteSkills } from "./remote-skills.js"
 import { installRenewal } from "./renewal.js"
-import { claimSkillLoading, hostLoadsSkills } from "./skills.js"
+import { hideSkillList, hostLoadsSkills } from "./skills.js"
 import { installToolDescriptions } from "./tool-descriptions.js"
 import { followDaemonTexts, Texts } from "./texts.js"
 import { installToolResults } from "./tool-results.js"
@@ -22,7 +22,6 @@ export { ChauffeurRpc } from "./gate.js"
 
 /** Every capability's hooks live in the plugin scope, so unloading releases them together. */
 const capabilities = Effect.gen(function* () {
-  if (!hostLoadsSkills()) yield* claimSkillLoading
   yield* installModelRouter
 
   const warming = yield* installWarming
@@ -38,6 +37,9 @@ const capabilities = Effect.gen(function* () {
   yield* installGate
   yield* installIdle
   yield* installRulebooks
+
+  // Last, so every skill added above leaves the host's list too.
+  if (!hostLoadsSkills()) yield* hideSkillList
 })
 
 /** The daemon's wording first, so every capability registers with it. */
