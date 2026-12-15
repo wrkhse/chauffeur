@@ -154,9 +154,12 @@ static JS_RULES: LazyLock<Mutex<HashMap<(String, String), Rule>>> = LazyLock::ne
 /// Cached rules kept at most; the cache empties when it would grow past.
 const MAX_CACHED: usize = 256;
 
-/// Loads that missed the cache, so a test can see a hit skipped the load.
 #[cfg(test)]
-static LOADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    /// Loads on this thread that missed the cache, so a test can see a hit
+    /// skipped the load; per thread, so tests running alongside don't count.
+    static LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// The rule a JavaScript file holds, from the cache when it is unchanged. The
 /// cache keeps the checked rule, not module state: each `admit` call runs
@@ -173,7 +176,7 @@ fn js_rule(name: &str, source: String) -> Result<Rule, String> {
     }
 
     #[cfg(test)]
-    LOADS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    LOADS.set(LOADS.get() + 1);
     let rule = Rule::from_js(name, &key.1)?;
     if let Ok(mut cache) = JS_RULES.lock() {
         if cache.len() >= MAX_CACHED {
@@ -221,9 +224,7 @@ mod tests {
 
     #[test]
     fn an_unchanged_js_rule_is_loaded_once_and_a_changed_one_again() {
-        use std::sync::atomic::Ordering;
-
-        let loads = || LOADS.load(Ordering::SeqCst);
+        let loads = || LOADS.get();
         let before = loads();
         let first = js_rule("cache-test.js", rule("one")).unwrap();
         assert_eq!(loads(), before + 1);
