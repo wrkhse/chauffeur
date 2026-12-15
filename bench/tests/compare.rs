@@ -617,6 +617,17 @@ fn a_failed_harbor_job_stays_in_the_plan_and_stops_the_run() {
     assert_eq!(plan.jobs.len(), 1, "{plan:?}");
     assert!(plan.stopped.unwrap().contains("Harbor failed"));
     assert!(!dir.join("out/plan.json.partial").exists());
+    // The failed job left no folder; the report still builds.
+    harbor_run::report(&dir.join("out"), None, Prices::default()).unwrap();
+
+    // A pilot that cost $0 is no estimate: it would let every job past the cap.
+    write_job(&dir.join("free"), "p", &[("fix-failing-test", 1.0, 0.0)]);
+    let free = harbor_run::Options {
+        estimate_from: Some(dir.join("free")),
+        ..options
+    };
+    let error = harbor_run::run(Path::new(env!("CARGO_MANIFEST_DIR")), &free).unwrap_err();
+    assert!(error.contains("--estimate-from"), "{error}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -627,12 +638,17 @@ fn a_timestamp_out_of_range_has_no_seconds() {
             - harbor::seconds("2026-12-15T08:00:00Z").unwrap(),
         1.0
     );
+    assert!(harbor::seconds("2024-02-29T08:00:00Z").is_some());
     for stamp in [
         "2026-13-15T08:00:00Z",
         "2026-12-32T08:00:00Z",
         "2026-12-15T24:00:00Z",
         "2026-12-15T08:60:00Z",
         "2026-12-15T08:00:-1Z",
+        "2026-02-31T08:00:00Z",
+        "2025-02-29T08:00:00Z",
+        "2026-04-31T08:00:00Z",
+        "99999999999999-01-01T00:00:00Z",
     ] {
         assert_eq!(harbor::seconds(stamp), None, "{stamp}");
     }

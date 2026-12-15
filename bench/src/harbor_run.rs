@@ -211,10 +211,11 @@ pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
         ));
     }
     let single = tasks.len() * variants.len() * options.trials == 1;
+    // An estimate of $0 would let every job past the check before it.
     if estimate
         .as_ref()
         .and_then(|estimate| estimate.cost)
-        .is_none()
+        .is_none_or(|cost| cost <= 0.0)
         && !single
     {
         return Err("without a cost estimate the first job could pass the cap: run a one-trial pilot (one task, one variant, --trials 1) and pass its folder as --estimate-from".into());
@@ -428,7 +429,13 @@ pub fn report(
     let mut samples = Vec::new();
 
     for job in &plan.jobs {
-        for trial in harbor::read_job(&dir.join("jobs").join(&job.name))? {
+        let folder = dir.join("jobs").join(&job.name);
+        // A job Harbor failed before writing anything has no trials; the
+        // plan's stop reason says why.
+        if !folder.exists() {
+            continue;
+        }
+        for trial in harbor::read_job(&folder)? {
             samples.push(Sample {
                 variant: job.variant.clone(),
                 round: job.round,

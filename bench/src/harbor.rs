@@ -405,8 +405,17 @@ pub fn seconds(stamp: &str) -> Option<f64> {
     let hours: i64 = time.next()?.parse().ok()?;
     let minutes: i64 = time.next()?.parse().ok()?;
     let rest: f64 = time.next()?.parse().ok()?;
-    if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let month_days = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    // Years past 9999 are no Harbor stamp, and keep the arithmetic in range.
+    if !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=month_days).contains(&day)
         || !(0..24).contains(&hours)
         || !(0..60).contains(&minutes)
         || !(0.0..61.0).contains(&rest)
