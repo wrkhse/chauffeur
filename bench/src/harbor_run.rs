@@ -304,8 +304,9 @@ pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
             plan.stopped = Some(format!("spent ${spent:.2}, past the ${cap:.2} cap"));
             break;
         }
-        let done = to_f64(plan.jobs.len() as u64);
-        per_job = Some(per_job.map_or(cost, |before| before.max(spent / done)));
+        // The next job is taken to cost as much as the costliest yet, so a
+        // cheap variant does not dilute an expensive one's estimate.
+        per_job = Some(per_job.map_or(cost, |before| before.max(cost)));
         write_plan(dir, &plan)?;
         eprintln!("{name}: ${cost:.4}, ${spent:.2} spent of ${cap:.2}");
     }
@@ -397,8 +398,12 @@ pub fn extras(root: &Path, variant: &Variant, options: &Options) -> JobExtras {
 fn write_plan(dir: &Path, plan: &Plan) -> Result<(), String> {
     let path = dir.join("plan.json");
     let text = serde_json::to_string_pretty(plan).map_err(|error| error.to_string())?;
+    // Written aside and renamed, so a run killed mid-write keeps the last plan.
+    let partial = dir.join("plan.json.partial");
 
-    std::fs::write(&path, text).map_err(|error| format!("write {}: {error}", path.display()))
+    std::fs::write(&partial, text)
+        .and_then(|()| std::fs::rename(&partial, &path))
+        .map_err(|error| format!("write {}: {error}", path.display()))
 }
 
 /// Rebuild `dir/report.md` from `plan.json` and the jobs' trials: each variant,

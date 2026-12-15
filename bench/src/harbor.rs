@@ -405,6 +405,14 @@ pub fn seconds(stamp: &str) -> Option<f64> {
     let hours: i64 = time.next()?.parse().ok()?;
     let minutes: i64 = time.next()?.parse().ok()?;
     let rest: f64 = time.next()?.parse().ok()?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..24).contains(&hours)
+        || !(0..60).contains(&minutes)
+        || !(0.0..61.0).contains(&rest)
+    {
+        return None;
+    }
 
     // Days from the civil date (Howard Hinnant's algorithm).
     let year = if month <= 2 { year - 1 } else { year };

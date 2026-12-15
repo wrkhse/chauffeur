@@ -583,3 +583,57 @@ fn a_plan_with_no_variants_is_an_error_not_a_panic() {
     assert!(error.contains("no variants"), "{error}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_failed_harbor_job_stays_in_the_plan_and_stops_the_run() {
+    let dir = scratch("harbor-failed");
+    let pilot = dir.join("pilot");
+    write_job(&pilot, "p", &[("fix-failing-test", 1.0, 0.1)]);
+    let harbor = dir.join("harbor");
+    std::fs::write(&harbor, "#!/bin/sh\nexit 3\n").unwrap();
+    std::process::Command::new("chmod")
+        .arg("+x")
+        .arg(&harbor)
+        .status()
+        .unwrap();
+    let options = harbor_run::Options {
+        tasks: Some(vec!["fix-failing-test".into()]),
+        variants: Some(vec!["base".into()]),
+        trials: 3,
+        model: "m".into(),
+        parallel: 1,
+        out: dir.join("out"),
+        harbor: harbor.display().to_string(),
+        tarball: None,
+        max_usd: Some(1.0),
+        dry_run: false,
+        estimate_from: Some(pilot),
+        prices: Prices::default(),
+    };
+
+    assert!(harbor_run::run(Path::new(env!("CARGO_MANIFEST_DIR")), &options).is_err());
+    let plan: Plan =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("out/plan.json")).unwrap()).unwrap();
+    assert_eq!(plan.jobs.len(), 1, "{plan:?}");
+    assert!(plan.stopped.unwrap().contains("Harbor failed"));
+    assert!(!dir.join("out/plan.json.partial").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_timestamp_out_of_range_has_no_seconds() {
+    assert_eq!(
+        harbor::seconds("2026-12-15T08:00:01Z").unwrap()
+            - harbor::seconds("2026-12-15T08:00:00Z").unwrap(),
+        1.0
+    );
+    for stamp in [
+        "2026-13-15T08:00:00Z",
+        "2026-12-32T08:00:00Z",
+        "2026-12-15T24:00:00Z",
+        "2026-12-15T08:60:00Z",
+        "2026-12-15T08:00:-1Z",
+    ] {
+        assert_eq!(harbor::seconds(stamp), None, "{stamp}");
+    }
+}
