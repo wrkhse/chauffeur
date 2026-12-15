@@ -211,11 +211,13 @@ pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
         ));
     }
     let single = tasks.len() * variants.len() * options.trials == 1;
-    // An estimate of $0 would let every job past the check before it.
+    // An estimate of $0 would let every job past the check before it, unless
+    // the model is declared free: --price-in 0 and --price-out 0.
+    let free = options.prices.input == Some(0.0) && options.prices.output == Some(0.0);
     if estimate
         .as_ref()
         .and_then(|estimate| estimate.cost)
-        .is_none_or(|cost| cost <= 0.0)
+        .is_none_or(|cost| cost < 0.0 || (cost == 0.0 && !free))
         && !single
     {
         return Err("without a cost estimate the first job could pass the cap: run a one-trial pilot (one task, one variant, --trials 1) and pass its folder as --estimate-from".into());
@@ -365,6 +367,11 @@ fn select(root: &Path, options: &Options) -> Result<(Vec<Task>, Vec<Variant>), S
 #[must_use]
 pub fn extras(root: &Path, variant: &Variant, options: &Options) -> JobExtras {
     let mut args = vec!["-m".to_string(), options.model.clone()];
+    // Harbor has no opencode-go provider: name the variable holding its key,
+    // which Harbor reads from its own environment, so the key stays off argv.
+    if options.model.starts_with("opencode-go/") {
+        args.extend(["--api-key-name".into(), "OPENCODE_API_KEY".into()]);
+    }
     let mut option = |text: String| {
         args.push("--ak".into());
         args.push(text);

@@ -628,7 +628,57 @@ fn a_failed_harbor_job_stays_in_the_plan_and_stops_the_run() {
     };
     let error = harbor_run::run(Path::new(env!("CARGO_MANIFEST_DIR")), &free).unwrap_err();
     assert!(error.contains("--estimate-from"), "{error}");
+    // Unless the model is declared free: then the run starts (and here meets
+    // the failing Harbor).
+    let declared = harbor_run::Options {
+        out: dir.join("out-free"),
+        prices: Prices {
+            input: Some(0.0),
+            cache: None,
+            output: Some(0.0),
+        },
+        ..free
+    };
+    let error = harbor_run::run(Path::new(env!("CARGO_MANIFEST_DIR")), &declared).unwrap_err();
+    assert!(!error.contains("--estimate-from"), "{error}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_opencode_go_model_names_its_key_variable_for_harbor() {
+    let variant = chauffeur_bench::inputs::Variant {
+        id: "base".into(),
+        setup: chauffeur_bench::inputs::Setup::Base,
+        env: std::collections::BTreeMap::new(),
+        config: None,
+        plugins: Vec::new(),
+    };
+    let options = |model: &str| harbor_run::Options {
+        tasks: None,
+        variants: None,
+        trials: 1,
+        model: model.into(),
+        parallel: 1,
+        out: PathBuf::from("out"),
+        harbor: "harbor".into(),
+        tarball: None,
+        max_usd: None,
+        dry_run: true,
+        estimate_from: None,
+        prices: Prices::default(),
+    };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+
+    let go = harbor_run::extras(root, &variant, &options("opencode-go/muse-ember-1.1-free")).args;
+    assert!(
+        go.windows(2)
+            .any(|pair| pair == ["--api-key-name", "OPENCODE_API_KEY"]),
+        "{go:?}"
+    );
+    // Only the variable's name: no key on the command line.
+    assert!(go.iter().all(|arg| !arg.starts_with("oc_")), "{go:?}");
+    let other = harbor_run::extras(root, &variant, &options("openai/gpt-6")).args;
+    assert!(!other.contains(&"--api-key-name".to_string()), "{other:?}");
 }
 
 #[test]

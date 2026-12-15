@@ -87,7 +87,12 @@ is shared out. Variants come from `variants.json`: `base` is plain OpenCode V2,
 the others load Chauffeur from the Linux tarball `harbor/build.sh` writes, with
 their `disable` list and `config` folder. The agent reads `TYPESAFE_*`, `SUBQ_*`
 and `FASTINO_*` from Harbor's own environment for the judges, so no secret goes
-on a command line; Harbor passes the model's own key.
+on a command line; Harbor passes the model's own key. Harbor has no
+`opencode-go` provider, so for those models `harbor-run` passes
+`--api-key-name OPENCODE_API_KEY` and Harbor reads the key from its environment.
+A free model (Muse Ember) reports no cost: give `--price-in 0 --price-out 0` to
+declare it free, else its trials' cost is unknown and the run stops after the
+first job.
 
 ```sh
 # A pilot: one trial runs without an estimate; past its cap, the report says so
