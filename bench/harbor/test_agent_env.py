@@ -9,7 +9,7 @@ class DaemonEnv(unittest.TestCase):
     def test_plain_names_pass_and_values_become_strings(self):
         self.assertEqual(
             parse_daemon_env('{"RUST_LOG": "debug", "CHAUFFEUR_N": 3, "CHAUFFEUR_ON": true}'),
-            {"RUST_LOG": "debug", "CHAUFFEUR_N": "3", "CHAUFFEUR_ON": "True"},
+            {"RUST_LOG": "debug", "CHAUFFEUR_N": "3", "CHAUFFEUR_ON": "true"},
         )
         self.assertEqual(parse_daemon_env(None), {})
         self.assertEqual(parse_daemon_env(""), {})
