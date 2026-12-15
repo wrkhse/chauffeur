@@ -82,13 +82,14 @@ class ChauffeurOpenCode(OpenCodeV2):
         await self.exec_as_root(
             environment,
             # Extracted as root, so only plain files and folders inside PREFIX:
-            # no absolute or .. paths, no links.
+            # no absolute or .. paths, no links, no setuid or setgid bits.
             command=(
                 "t=/tmp/chauffeur.tar.gz; "
                 "if tar -tzf $t | grep -qE '^/|(^|/)[.][.](/|$)' "
-                "|| tar -tvzf $t | grep -qvE '^[-d]'; then "
+                "|| tar -tvzf $t | grep -qvE '^[-d]' "
+                "|| tar -tvzf $t | grep -qE '^.{3}[sS]|^.{6}[sS]'; then "
                 "echo 'chauffeur tarball holds an unsafe entry' >&2; exit 1; fi; "
-                f"mkdir -p {PREFIX} && tar -xzf $t --no-same-owner -C {PREFIX} && rm $t"
+                f"mkdir -p {PREFIX} && tar -xzf $t --no-same-owner --no-same-permissions -C {PREFIX} && rm $t"
             ),
         )
         config_dir = "/tmp/chauffeur-config"
