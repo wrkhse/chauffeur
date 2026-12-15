@@ -15,7 +15,6 @@ const HostTextsSchema = Schema.Struct({
     description: Schema.String,
     need: Schema.String,
     nothing_found: Schema.String,
-    nothing_found_skill_tool: Schema.String,
     revealed: Schema.String,
     /** Before the answer when nothing was handed over: `{names}`. */
     closest: Schema.String,

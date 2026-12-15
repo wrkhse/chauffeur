@@ -105,12 +105,12 @@ impl ToolExposure {
         !self.base.contains(&tool.id) && !self.never_exposed(tool)
     }
 
-    /// A Code Mode namespace holding only never-exposed tools, such as the
-    /// host's `skill` loader: it is never offered.
+    /// A Code Mode namespace holding only base or never-exposed tools, such
+    /// as the host's `skill` loader: it is never offered.
     fn never_offered(&self, namespace: &CodeModeNamespace) -> bool {
         !namespace.tools.is_empty()
             && u32::try_from(namespace.tools.len()).is_ok_and(|listed| listed >= namespace.size)
-            && namespace.tools.iter().all(|tool| self.never_exposed(tool))
+            && namespace.tools.iter().all(|tool| !self.judgeable(tool))
     }
 
     /// Judgeable tools grouped by prefix, groups in first-seen order.

@@ -2,8 +2,16 @@
 //! closest few; without one, every skill up to the cap, pinned first. A
 //! skill the prompt did not judge stays available for a mid-turn hand-over.
 
-use chauffeur_capability_skill_exposure::{SkillExposure, SkillExposureConfig};
+use chauffeur_capability_skill_exposure::{Pick, SkillExposure, SkillExposureConfig};
 use chauffeur_core::{CatalogEntry, Engine, Judging, Signal, SignalKind, Step};
+
+/// Jev picks the skills, as these tests exercise.
+fn judge() -> SkillExposureConfig {
+    SkillExposureConfig {
+        pick: Pick::Judge,
+        ..SkillExposureConfig::default()
+    }
+}
 
 fn skill(id: &str) -> CatalogEntry {
     CatalogEntry {
@@ -26,12 +34,13 @@ fn prompt(text: &str, skills: &[&str], ranking: &[&str]) -> Signal {
             code_mode: Vec::new(),
             workspace: "/work/hpdp-overlay".into(),
             ranking: ranking.iter().map(|id| (*id).to_string()).collect(),
+            matched: ranking.len(),
         },
     }
 }
 
 fn engine(judged: usize, always: &[&str]) -> Engine {
-    let mut config = SkillExposureConfig::default();
+    let mut config = judge();
 
     config.ranking.judged = judged;
     config.ranking.always = always.iter().map(|id| (*id).to_string()).collect();

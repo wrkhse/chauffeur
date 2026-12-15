@@ -13,7 +13,7 @@ import { NO_RENEWAL, type RenewalControl } from "./renewal.js"
 import { Texts, type TextsSource } from "./texts.js"
 import { TODO_TOOL } from "./todo-data.js"
 import { catalogEntry, signal, TEXT_CODE_POINTS, type CatalogEntry, type CodeModeNamespace, type ContextEffect, type HostEffect, type ModelRef } from "./protocol.js"
-import { hostLoadsSkills, skillsInContext } from "./skills.js"
+import { SKILL_TOOL, skillsInContext } from "./skills.js"
 import { clip, isIntegrationMessage, userText } from "./text.js"
 
 const MAX_SESSIONS = 256
@@ -198,7 +198,7 @@ function control(host: Plugin.Context, hidden: HiddenTools, texts: TextsSource):
       if (set === null) return []
 
       return (yield* host.tool.list())
-        .filter((tool) => set.has(tool.id) && tool.id !== "skill" && tool.options?.codemode !== true)
+        .filter((tool) => set.has(tool.id) && tool.id !== SKILL_TOOL && tool.options?.codemode !== true)
         .slice(0, MAX_CATALOG)
         .map((tool) => catalogEntry(tool.id, tool.description, ""))
     }),
@@ -389,15 +389,12 @@ function toolsToJudge(host: Plugin.Context, firstInContext: boolean, hidden: Hid
  * tools reach the model through `execute`, not the request's tool record, so
  * hiding them would change nothing. Before any request is seen, only tools
  * flagged as Code Mode are left out. Chauffeur's own tool is never judged, so
- * the agent can always ask for what it lacks, and nor is `skill` while the host
- * keeps its own skill loading.
+ * the agent can always ask for what it lacks, and nor is `skill`, so it can
+ * load the skills Chauffeur names.
  */
 function catalog(tools: ReadonlyArray<HostTool>, inRequests: ReadonlySet<string> | null): HostTool[] {
-  const hostSkills = hostLoadsSkills()
-
   return tools
-    .filter((tool) => tool.id !== ASK_TOOL && tool.id !== TODO_TOOL && !(hostSkills && tool.id === "skill"))
+    .filter((tool) => tool.id !== ASK_TOOL && tool.id !== TODO_TOOL && tool.id !== SKILL_TOOL)
     .filter((tool) => (inRequests ? inRequests.has(tool.id) : tool.options?.codemode !== true))
-    .toSorted((a, b) => Number(b.id === "skill") - Number(a.id === "skill"))
     .slice(0, MAX_CATALOG)
 }
