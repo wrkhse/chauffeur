@@ -6,8 +6,10 @@
 //! export default {
 //!   id: "model-router/renew_context",
 //!   answer(facts) {
-//!     return facts.idle_seconds >= facts.cache_seconds
-//!       && facts.context_tokens >= facts.context_budget;
+//!     // Read every fact first: && would stop early and answer a certain
+//!     // no for a question that lacks a later fact.
+//!     const { idle_seconds, cache_seconds, context_tokens, context_budget } = facts;
+//!     return idle_seconds >= cache_seconds && context_tokens >= context_budget;
 //!   },
 //! };
 //! ```
