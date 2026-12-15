@@ -265,6 +265,17 @@ mod tests {
 
         assert!(rule(&mut judge, &[question("unknown", &[("tokens", 4)])]).is_empty());
         assert!(rule(&mut judge, &[question(RENEW, &[("idle_seconds", 900)])]).is_empty());
+        // A warm cache with no context facts is still unanswered, not a no.
+        assert!(
+            rule(
+                &mut judge,
+                &[question(
+                    RENEW,
+                    &[("idle_seconds", 60), ("cache_seconds", 300)]
+                )]
+            )
+            .is_empty()
+        );
         assert!(rule(&mut judge, &[question("unsure", &[("tokens", 4)])]).is_empty());
         assert_eq!(
             rule(&mut judge, &[question("unsure", &[("tokens", 40)])])[0].value,
