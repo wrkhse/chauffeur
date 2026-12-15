@@ -22,12 +22,20 @@ pub const ID: &str = "permission";
 /// The host event every permission request arrives as.
 pub const EVENT: &str = "permission.evaluate";
 const MAX_COOLDOWNS: usize = 4_096;
+/// Runs waiting on Jev whose code decisions are kept; more are dropped.
+const MAX_RUNS: usize = 1_024;
+
+/// What each JavaScript contract's `decide` settled for one request, by
+/// contract ID: a branch, none (ask Jev), or a failure.
+type Decisions = HashMap<String, Result<Option<Branch>, ()>>;
 
 pub struct Permission {
     contracts: Vec<Skill>,
     config: PermissionConfig,
     /// Last evaluation time per (agent, contract).
     cooldowns: HashMap<(String, String), u64>,
+    /// Each run's code decisions, made once in `start` and read in `resume`.
+    decisions: HashMap<RunId, Decisions>,
 }
 
 /// How a contract was resolved for one request.
@@ -46,6 +54,7 @@ impl Permission {
             contracts,
             config: PermissionConfig::default(),
             cooldowns: HashMap::new(),
+            decisions: HashMap::new(),
         }
     }
 
@@ -84,6 +93,7 @@ impl Permission {
         signal: &Signal,
         (action, host): (&str, PermissionDecision),
         judgment: &Judgment<'_>,
+        decisions: &Decisions,
     ) -> (Vec<&'a Outcome>, Vec<String>) {
         let evidence = evidence::collect(&signal.kind);
         let mut outcomes = Vec::new();
@@ -98,7 +108,17 @@ impl Permission {
             } else if self.cooling(&signal.agent_id, skill, signal.at) {
                 outcomes.push(&skill.outcomes.cooldown);
             } else {
-                outcomes.push(match decided(skill, &signal.kind) {
+                // A script contract without a decision from start (a run
+                // resumed after a restart) fails rather than run decide again.
+                let decision = decisions
+                    .get(&id)
+                    .copied()
+                    .unwrap_or(if skill.script.is_some() {
+                        Err(())
+                    } else {
+                        Ok(None)
+                    });
+                outcomes.push(match decision {
                     Ok(Some(branch)) => outcome(skill, branch),
                     Ok(None) => judged(skill, judgment),
                     Err(()) => &skill.outcomes.judge_failure,
@@ -127,8 +147,9 @@ impl Permission {
         signal: &Signal,
         request: (&str, PermissionDecision),
         judgment: &Judgment<'_>,
+        decisions: &Decisions,
     ) -> Vec<Effect> {
-        let (outcomes, record) = self.outcomes(signal, request, judgment);
+        let (outcomes, record) = self.outcomes(signal, request, judgment, decisions);
         let effect = combine(&signal.agent_id, &outcomes);
 
         self.record(&signal.agent_id, record, signal.at);
@@ -154,7 +175,7 @@ impl Capability for Permission {
 
     /// Permission keeps nothing between rounds: [`Capability::resume`] reads
     /// the request again, so its runs need no memory.
-    fn start(&mut self, _: RunId, _: &Situation, signal: &Signal) -> Plan {
+    fn start(&mut self, run: RunId, _: &Situation, signal: &Signal) -> Plan {
         // A host denial always stands; only its asks and allows are judged.
         let Some((action, host)) =
             request(signal).filter(|(_, host)| *host != PermissionDecision::Deny)
@@ -162,33 +183,56 @@ impl Capability for Permission {
             return Plan::Skip;
         };
         let evidence = evidence::collect(&signal.kind);
-        let questions: Vec<Question> = self
+        let open: Vec<&Skill> = self
             .matching(action, host)
             .into_iter()
             .filter(|skill| contract::missing_evidence(skill, &evidence).is_empty())
             .filter(|skill| !self.cooling(&signal.agent_id, skill, signal.at))
+            .collect();
+        // Each contract's code runs once per request; resume reads its answer.
+        let decisions: Decisions = open
+            .iter()
+            .filter(|skill| skill.script.is_some())
+            .map(|skill| (skill.identity.id.clone(), decided(skill, &signal.kind)))
+            .collect();
+        let questions: Vec<Question> = open
+            .into_iter()
             // Code that settles the request, or fails, asks nothing.
-            .filter(|skill| matches!(decided(skill, &signal.kind), Ok(None)))
+            .filter(|skill| {
+                decisions
+                    .get(&skill.identity.id)
+                    .is_none_or(|decision| *decision == Ok(None))
+            })
             .map(|skill| question(&self.config.texts.question, skill, &signal.kind))
             .collect();
 
         if questions.is_empty() {
-            return match self.answer(signal, (action, host), &Judgment::NotAsked) {
+            return match self.answer(signal, (action, host), &Judgment::NotAsked, &decisions) {
                 effects if effects.is_empty() => Plan::Skip,
                 effects => Plan::Settled(effects),
             };
         }
 
+        if self.decisions.len() >= MAX_RUNS {
+            self.decisions.clear();
+        }
+        self.decisions.insert(run, decisions);
+
         Plan::Ask(questions)
     }
 
-    fn resume(&mut self, _: RunId, signal: &Signal, outcome: &Round<'_>, _: usize) -> PipeStep {
+    fn resume(&mut self, run: RunId, signal: &Signal, outcome: &Round<'_>, _: usize) -> PipeStep {
+        let decisions = self.decisions.remove(&run).unwrap_or_default();
         let Some(request) = request(signal) else {
             return PipeStep::Done(Vec::new());
         };
         let judgment = outcome.answers.map_or(Judgment::Failed, Judgment::Answered);
 
-        PipeStep::Done(self.answer(signal, request, &judgment))
+        PipeStep::Done(self.answer(signal, request, &judgment, &decisions))
+    }
+
+    fn cancel(&mut self, run: RunId) {
+        self.decisions.remove(&run);
     }
 }
 
@@ -360,4 +404,82 @@ fn this_request(request: &SignalKind) -> (&str, String) {
         .collect();
 
     (action.as_str(), targets.join(", "))
+}
+
+#[cfg(test)]
+mod tests {
+    use chauffeur_core::{AnswerValue, Resource};
+
+    use super::*;
+
+    /// The shipped write guard with a `decide` that leaves every request to Jev.
+    fn guard() -> Skill {
+        let folder =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/permission");
+        let shipped = load_skills(&folder)
+            .unwrap()
+            .into_iter()
+            .find(|skill| skill.identity.id == "shell-file-write-guard")
+            .unwrap();
+        let fields = serde_json::to_string(&shipped).unwrap();
+        let source = format!("const c = {fields}; c.decide = () => null; export default c;");
+
+        Skill::from_js("guard.js", &source).unwrap()
+    }
+
+    fn shell() -> Signal {
+        Signal {
+            agent_id: "ses".into(),
+            at: 1,
+            kind: SignalKind::PermissionRequest {
+                action: "shell".into(),
+                resources: vec![Resource {
+                    requested: "python3 rewrite.py".into(),
+                    resolved: "python3 rewrite.py".into(),
+                }],
+                request: String::new(),
+                workspace: "/work/app".into(),
+                user_requests: Vec::new(),
+                host_decision: PermissionDecision::Ask,
+            },
+        }
+    }
+
+    #[test]
+    fn decide_runs_once_and_its_answer_holds_for_the_run() {
+        let mut permission = Permission::new(vec![guard()]);
+        let run = RunId(7);
+        let Plan::Ask(questions) = permission.start(run, &Situation::default(), &shell()) else {
+            panic!("decide returned null, so Jev is asked");
+        };
+
+        // Had resume called decide again it would get null and use Jev's yes,
+        // which denies; it reads the decision start made instead.
+        permission
+            .decisions
+            .get_mut(&run)
+            .unwrap()
+            .insert("shell-file-write-guard".into(), Ok(Some(Branch::Negative)));
+        let answers: Vec<Answer> = questions
+            .iter()
+            .map(|question| Answer {
+                id: question.id.clone(),
+                value: AnswerValue::Noul(0.95),
+                confidence: Some(0.9),
+            })
+            .collect();
+        let PipeStep::Done(effects) =
+            permission.resume(run, &shell(), &Round::answers(Some(&answers)), 1)
+        else {
+            panic!("one round");
+        };
+
+        assert!(effects.is_empty(), "{effects:?}");
+        assert!(permission.decisions.is_empty());
+
+        // A cancelled run forgets its decisions too.
+        let _ = permission.start(RunId(8), &Situation::default(), &shell());
+        permission.cancel(RunId(8));
+        assert!(permission.decisions.is_empty());
+    }
 }

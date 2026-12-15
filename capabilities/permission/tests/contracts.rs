@@ -526,3 +526,31 @@ fn the_read_guard_does_not_judge_the_dedicated_read_tool() {
     );
     assert_eq!(*calls.lock().unwrap(), 0);
 }
+
+/// The JSON contracts the shipped JavaScript replaced, kept as fixtures: each
+/// `.js` must still hold exactly the same contract, so an edit that changes
+/// a gate fails here rather than passing silently.
+#[test]
+fn the_shipped_javascript_contracts_match_their_json_originals() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let shipped =
+        chauffeur_capability_permission::load_skills(&root.join("../../skills/permission"))
+            .unwrap();
+    let originals =
+        chauffeur_capability_permission::load_skills(&root.join("tests/fixtures/json")).unwrap();
+
+    assert_eq!(shipped.len(), originals.len());
+    for original in originals {
+        let port = shipped
+            .iter()
+            .find(|skill| skill.identity.id == original.identity.id)
+            .unwrap_or_else(|| panic!("{} is not shipped", original.identity.id));
+
+        assert_eq!(
+            serde_json::to_value(port).unwrap(),
+            serde_json::to_value(&original).unwrap(),
+            "{}",
+            original.identity.id
+        );
+    }
+}
