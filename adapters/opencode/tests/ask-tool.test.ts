@@ -10,16 +10,15 @@ import { fakeExposure, fakeHost, install, noRulebooks, noSkills, shippedTexts } 
 
 const sessionID = "ses_ask"
 
-test("the host keeps skill loading when skill exposure is off or kept on request", () => {
+test("the host keeps its skill list when skill exposure is off or kept on request", () => {
   expect(hostLoadsSkills({})).toBe(false)
   expect(hostLoadsSkills({ CHAUFFEUR_DISABLE: "rules, skill-exposure" })).toBe(true)
   expect(hostLoadsSkills({ CHAUFFEUR_DISABLE: "skill-exposures" })).toBe(false)
   expect(hostLoadsSkills({ CHAUFFEUR_HOST_SKILLS: "keep" })).toBe(true)
 })
 
-test("an empty answer points at the skill tool only while the host keeps it", () => {
-  expect(nothingFound(SHIPPED_TEXTS, true)).toContain("load it with the skill tool")
-  expect(nothingFound(SHIPPED_TEXTS, false)).not.toContain("skill tool")
+test("an empty answer points at the skill tool", () => {
+  expect(nothingFound(SHIPPED_TEXTS)).toContain("load it with the skill tool")
 })
 
 /** The host has decoded the call's input by the time `execute` runs. */
@@ -114,7 +113,7 @@ test("a request carries the need, the user's words, hidden tools, and Code Mode,
   await close()
 })
 
-test("a skill already in the context is not sent again, and the reply records the skills it carries", async () => {
+test("a skill already in the context, even one the agent loaded itself, is not sent again, and the reply records the skills it carries", async () => {
   // Before the compaction, jira-cli was attached: the current context lacks it.
   const context = [
     { type: "user", text: "Earlier", skills: [{ id: "jira-cli" }], metadata: {} },
@@ -126,13 +125,14 @@ test("a skill already in the context is not sent again, and the reply records th
       { type: "text", text: "Asking" },
       { type: "tool", name: ASK_TOOL, state: { status: "completed", input: {}, content: [{ type: "text", text: "…" }], metadata: { "chauffeur.skills": ["linear"] } } },
       { type: "tool", name: "read", state: { status: "running", input: {} } },
+      { type: "tool", name: "skill", state: { status: "completed", input: { name: "vitest" }, content: [{ type: "text", text: "…" }], metadata: {} } },
     ] },
   ]
 
-  const skills = ["deploy", "browser", "gh", "linear", "jira-cli"].map((id) => ({ id, content: `Use ${id} well.` }))
+  const skills = ["deploy", "browser", "gh", "linear", "vitest", "jira-cli"].map((id) => ({ id, content: `Use ${id} well.` }))
 
   const { call, close } = await registered(replying([], [
-    { type: "context", agent_id: sessionID, delivery: "steer", label: "present", skills: ["deploy", "browser", "gh", "linear"], text: null },
+    { type: "context", agent_id: sessionID, delivery: "steer", label: "present", skills: ["deploy", "browser", "gh", "linear", "vitest"], text: null },
     { type: "context", agent_id: sessionID, delivery: "steer", label: "skill jira-cli", skills: ["jira-cli"], text: null },
     { type: "context", agent_id: sessionID, delivery: "steer", label: "again", skills: ["jira-cli"], text: null },
   ]), fakeExposure(), context, skills)

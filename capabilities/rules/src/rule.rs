@@ -1,9 +1,13 @@
 //! The rule format: a trigger, exact gates, ordered classification steps with
-//! optional System Two review, and context once every step holds.
+//! optional System Two review, and context once every step holds. A rule is a
+//! JSON file, or a JavaScript module whose default export holds the same
+//! fields and may add `admit(facts)`: code that admits the rule, and with no
+//! steps decides it alone.
 
 use std::collections::HashSet;
 
 use chauffeur_core::{Delivery, TodoState};
+use chauffeur_script::Script;
 use serde::{Deserialize, Serialize};
 
 use crate::review::{Review, ReviewVerdict};
@@ -40,7 +44,13 @@ pub struct Rule {
     pub once: bool,
     #[serde(default)]
     pub cooldown_seconds: u64,
+    /// A JavaScript rule's module, when it has `admit`.
+    #[serde(skip)]
+    pub script: Option<Script>,
 }
+
+/// The function a JavaScript rule may define.
+pub const ADMIT: &str = "admit";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -179,6 +189,59 @@ impl Rule {
         Ok(rule)
     }
 
+    /// A JavaScript rule: its module's default export holds a rule's fields,
+    /// and may define `admit(facts)`, which must return `true` for the rule
+    /// to be judged. With `admit`, `steps` may be empty: the code decides.
+    ///
+    /// # Errors
+    /// The module's errors, a function other than `admit`, or an invalid rule.
+    pub fn from_js(name: &str, source: &str) -> Result<Self, String> {
+        let script = Script::load(name, source)?;
+        let mut rule: Self =
+            serde_json::from_value(script.data().clone()).map_err(|error| error.to_string())?;
+
+        if let Some(other) = script
+            .functions()
+            .iter()
+            .find(|function| *function != ADMIT)
+        {
+            return Err(format!(
+                "{}: only {ADMIT} may be a function, not {other}",
+                rule.id
+            ));
+        }
+        rule.script = script.has(ADMIT).then_some(script);
+        rule.validate_as_part()?;
+
+        if rule.then.end.is_some() {
+            return Err(format!(
+                "{}: then.end applies only inside a rulebook",
+                rule.id
+            ));
+        }
+
+        Ok(rule)
+    }
+
+    /// Whether the rule's `admit` returns `true` for `facts`; a rule without
+    /// one admits everything. An error admits nothing.
+    ///
+    /// # Errors
+    /// `admit` threw, ran too long, or returned something other than a boolean.
+    pub fn admits(&self, facts: &serde_json::Value) -> Result<bool, String> {
+        let Some(script) = &self.script else {
+            return Ok(true);
+        };
+
+        match script.call(ADMIT, facts)? {
+            serde_json::Value::Bool(admitted) => Ok(admitted),
+            other => Err(format!(
+                "{}: {ADMIT} returned {other}, not a boolean",
+                self.id
+            )),
+        }
+    }
+
     /// The label its context is delivered with.
     #[must_use]
     pub fn label(&self) -> &str {
@@ -309,8 +372,11 @@ impl Rule {
     }
 
     fn validate_steps(&self) -> Result<(), String> {
-        if !(1..=MAX_STEPS).contains(&self.steps.len()) {
-            return Err(format!("{}: steps must list 1-{MAX_STEPS}", self.id));
+        // Code that admits the rule may decide it alone.
+        let least = usize::from(self.script.is_none());
+
+        if !(least..=MAX_STEPS).contains(&self.steps.len()) {
+            return Err(format!("{}: steps must list {least}-{MAX_STEPS}", self.id));
         }
 
         let mut ids = HashSet::new();

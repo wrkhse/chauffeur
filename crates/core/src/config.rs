@@ -79,6 +79,16 @@ pub fn read_json_files(
     max_files: usize,
     max_bytes: u64,
 ) -> Result<Vec<(std::path::PathBuf, Vec<u8>)>, String> {
+    read_files(directory, &["json"], max_files, max_bytes)
+}
+
+/// [`read_json_files`], for files with any of `extensions`.
+pub fn read_files(
+    directory: &Path,
+    extensions: &[&str],
+    max_files: usize,
+    max_bytes: u64,
+) -> Result<Vec<(std::path::PathBuf, Vec<u8>)>, String> {
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -101,12 +111,13 @@ pub fn read_json_files(
         if path.is_file()
             && path
                 .extension()
-                .is_some_and(|extension| extension == "json")
+                .is_some_and(|extension| extensions.iter().any(|wanted| extension == *wanted))
         {
             if paths.len() == max_files {
                 return Err(format!(
-                    "{} holds more than {max_files} JSON files",
-                    directory.display()
+                    "{} holds more than {max_files} {} files",
+                    directory.display(),
+                    extensions.join(" or ")
                 ));
             }
 

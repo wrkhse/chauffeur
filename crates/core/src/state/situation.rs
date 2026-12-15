@@ -593,6 +593,7 @@ mod tests {
                     code_mode: Vec::new(),
                     workspace: String::new(),
                     ranking: Vec::new(),
+                    matched: 0,
                 },
             },
             &SituationTexts::default(),

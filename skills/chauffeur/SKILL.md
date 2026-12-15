@@ -84,7 +84,7 @@ fails to load leaves the previous version running and logs why.
 - **Check a file before relying on it:**
 
 ```sh
-chauffeur skill validate ~/.config/chauffeur/rules/my-rule.json
+chauffeur skill validate ~/.config/chauffeur/rules/my-rule.js
 chauffeur skill validate-project /path/to/worktree
 ```
 

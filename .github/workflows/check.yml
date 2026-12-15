@@ -30,14 +30,14 @@ jobs:
       - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo +stable test --workspace --locked
 
+  # Each check runs on Linux and macOS. macOS is its own job, under the same
+  # check name, so it still gates merging, but the review waits only on
+  # Linux: macOS runners are often cancelled for lack of capacity.
   package:
+    name: package (ubuntu-latest)
     needs: [rust]
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
+    runs-on: ubuntu-latest
+    steps: &package-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -76,14 +76,17 @@ jobs:
       - name: Offline benchmark checks
         run: cargo run --locked -p chauffeur-bench -- verify
 
-  pre-commit:
+  package-macos:
+    name: package (macos-latest)
     needs: [rust]
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
+    runs-on: macos-latest
+    steps: *package-steps
+
+  pre-commit:
+    name: pre-commit (ubuntu-latest)
+    needs: [rust]
+    runs-on: ubuntu-latest
+    steps: &pre-commit-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -103,6 +106,12 @@ jobs:
       - name: Test review input guard
         shell: bash
         run: bash .github/scripts/test-review-input-guard.sh
+
+  pre-commit-macos:
+    name: pre-commit (macos-latest)
+    needs: [rust]
+    runs-on: macos-latest
+    steps: *pre-commit-steps
 
   # Scripts and prompt come from the base SHA where present; new files are
   # guard-checked from HEAD. The YAML is editable by a same-repo PR. The

@@ -437,6 +437,7 @@ fn user_message(at: u64, current: &str) -> Signal {
             code_mode: Vec::new(),
             workspace: String::new(),
             ranking: Vec::new(),
+            matched: 0,
         },
     }
 }

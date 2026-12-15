@@ -5,6 +5,7 @@ members = [
   "crates/daemon",
   "crates/mcp",
   "crates/cli",
+  "crates/script",
   "plugins/anthropic",
   "plugins/sourcefed",
   "plugins/openai",
@@ -35,6 +36,7 @@ repository = "https://github.com/StevenJPx2/chauffeur"
 chauffeur-core = { path = "crates/core", default-features = false }
 chauffeur-daemon = { path = "crates/daemon" }
 chauffeur-mcp = { path = "crates/mcp" }
+chauffeur-script = { path = "crates/script" }
 chauffeur-judge-jev = { path = "judges/jev" }
 chauffeur-judge-facts = { path = "judges/facts" }
 chauffeur-judge-http = { path = "judges/http" }
@@ -58,6 +60,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "io-st
 axum = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 base64 = "0.22"
+rquickjs = { version = "0.15", default-features = false, features = ["loader"] }
+rust-stemmers = "1.2"
 
 [workspace.lints.clippy]
 correctness = { level = "deny", priority = -1 }
