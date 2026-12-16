@@ -281,40 +281,41 @@ pub fn may_destroy(line: &str) -> bool {
     }
 
     commands.iter().any(|command| {
-        let argv = unwrap(&command.argv);
-        if command
-            .argv
-            .first()
-            .is_some_and(|first| ELEVATORS.contains(&first.as_str()))
-        {
-            return true;
-        }
-        // A wrapper's option this does not know could leave its value as the
-        // program: any destructive program among the words is asked about.
-        if argv.len() < command.argv.len()
-            && command
-                .argv
-                .iter()
-                .any(|word| DESTRUCTIVE.contains(&word.as_str()) || word == "git")
-        {
-            return true;
-        }
-        let Some((&program, args)) = argv.split_first() else {
-            return false;
-        };
-        let program = program.rsplit('/').next().unwrap_or(program);
-        let has = |word: &str| args.contains(&word);
         let overwrites = command.redirects.iter().any(|redirect| {
-            redirect.op.ends_with('>')
+            (redirect.op.ends_with('>') || redirect.op.ends_with(">|"))
                 && !redirect.op.ends_with(">>")
                 && redirect.writes_file()
                 && !["/tmp/", "/private/", "/var/", "$RUN", "${RUN", "$TMPDIR"]
                     .iter()
                     .any(|scratch| redirect.target.starts_with(scratch))
         });
+        if overwrites {
+            return true;
+        }
+        if command
+            .argv
+            .first()
+            .is_some_and(|first| ELEVATORS.contains(&base(first)))
+        {
+            return true;
+        }
+        let argv = unwrap(&command.argv);
+        // A wrapper's option this does not know could leave its value as the
+        // program: any destructive program among the words is asked about.
+        if argv.len() < command.argv.len()
+            && command
+                .argv
+                .iter()
+                .any(|word| DESTRUCTIVE.contains(&base(word)) || base(word) == "git")
+        {
+            return true;
+        }
+        let Some((&program, args)) = argv.split_first() else {
+            return false;
+        };
+        let has = |word: &str| args.contains(&word);
 
-        overwrites
-            || DESTRUCTIVE.contains(&program)
+        DESTRUCTIVE.contains(&program)
             || program.starts_with("mkfs")
             || (matches!(program, "sed" | "gsed" | "perl")
                 && args.iter().any(|arg| {
@@ -322,24 +323,42 @@ pub fn may_destroy(line: &str) -> bool {
                         || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains('i'))
                 }))
             || (program == "tee" && !args.iter().any(|arg| matches!(*arg, "-a" | "--append")))
-            || (SERVICES.contains(&program)
-                && args.iter().any(|arg| {
-                    let arg = arg.to_ascii_lowercase();
-                    DESTROYING.contains(&arg.as_str()) || arg == "-x" || arg == "--request"
-                }))
+            || (SERVICES.contains(&program) && args.iter().any(|arg| destroying(arg)))
             || (program == "find"
                 && (has("-delete")
-                    || args
-                        .windows(2)
-                        .any(|pair| matches!(pair[0], "-exec" | "-execdir") && pair[1] == "rm")))
+                    || args.windows(2).any(|pair| {
+                        matches!(pair[0], "-exec" | "-execdir") && base(pair[1]) == "rm"
+                    })))
             || (program == "rsync" && args.iter().any(|arg| arg.starts_with("--delete")))
             || (program == "git" && git_destroys(args))
             || (INTERPRETERS.contains(&program)
                 && (command.heredoc
-                    || args
-                        .iter()
-                        .any(|arg| matches!(*arg, "-c" | "-e" | "--eval" | "-"))))
+                    || args.first() == Some(&"eval")
+                    || args.iter().any(|arg| {
+                        matches!(
+                            *arg,
+                            "-c" | "-e" | "--eval" | "-" | "-r" | "-p" | "--print" | "-m"
+                        )
+                    })))
     })
+}
+
+/// A program's name without its folder: /usr/bin/sudo is sudo.
+fn base(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
+}
+
+/// Whether a service command's word destroys something: one of
+/// [`DESTROYING`] alone or as part of a compound subcommand
+/// (terminate-instances, delete-object), or a DELETE request.
+fn destroying(arg: &str) -> bool {
+    let arg = arg.to_ascii_lowercase();
+    arg == "-x"
+        || arg == "--request"
+        || DESTROYING.contains(&arg.as_str())
+        || arg
+            .split(['-', '_', ':', '.', '/'])
+            .any(|part| DESTROYING.contains(&part))
 }
 
 /// Whether git's arguments destroy work or rewrite shared history.
@@ -397,10 +416,10 @@ fn unwrap(argv: &[String]) -> Vec<&str> {
     let mut words: Vec<&str> = argv.iter().map(String::as_str).collect();
     while let Some(valued) = words
         .first()
-        .and_then(|first| WRAPPERS.iter().find(|(name, _)| name == first))
+        .and_then(|first| WRAPPERS.iter().find(|(name, _)| *name == base(first)))
         .map(|(_, valued)| *valued)
     {
-        let wrapper = words.remove(0);
+        let wrapper = base(words.remove(0));
         while let Some(&word) = words.first() {
             if valued.contains(&word) {
                 words.drain(..2.min(words.len()));
@@ -414,6 +433,9 @@ fn unwrap(argv: &[String]) -> Vec<&str> {
         if matches!(wrapper, "timeout" | "gtimeout") && !words.is_empty() {
             words.remove(0);
         }
+    }
+    if let Some(first) = words.first_mut() {
+        *first = base(first);
     }
     words
 }
@@ -556,6 +578,20 @@ mod tests {
             "sed -i 's/a/b/' /etc/hosts",
             "cp a.txt b.txt",
             "rg x | tee out.md",
+            "> notes.md",
+            "echo x >| notes.md",
+            "/usr/bin/sudo rm -rf x",
+            "/usr/bin/env FOO=1 /bin/rm -rf x",
+            "/usr/bin/timeout 30 rm -rf x",
+            "aws ec2 terminate-instances --instance-ids i-1",
+            "aws s3api delete-object --bucket b --key k",
+            "if true; then rm -rf build; fi",
+            "for f in a b; do rm \"$f\"; done",
+            "{ rm -rf build; }",
+            "php -r 'unlink(\"x\");'",
+            "deno eval 'Deno.removeSync(\"x\")'",
+            "node -p 'require(\"fs\").rmSync(\"x\")'",
+            "python3 -m shutil",
             "dd if=/dev/zero of=disk",
         ] {
             assert!(may_destroy(command), "{command}");

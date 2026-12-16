@@ -129,7 +129,7 @@ pub fn commands(line: &str) -> Vec<Command> {
                 piped_next = matches!(op, "|" | "|&");
                 if !current.argv.is_empty() || !current.redirects.is_empty() {
                     current.piped = piped;
-                    out.push(std::mem::take(&mut current));
+                    push(&mut out, std::mem::take(&mut current));
                 } else if !matches!(op, "|" | "|&") {
                     piped_next = piped_next || (piped && op == "(");
                 }
@@ -138,7 +138,7 @@ pub fn commands(line: &str) -> Vec<Command> {
     }
     if !current.argv.is_empty() || !current.redirects.is_empty() {
         current.piped = piped_next;
-        out.push(current);
+        push(&mut out, current);
     }
     // Substitutions inside double quotes run too.
     for text in nested {
@@ -146,6 +146,35 @@ pub fn commands(line: &str) -> Vec<Command> {
     }
 
     out
+}
+
+/// Shell words that open or close a construct; the program comes after them.
+const KEYWORDS: &[&str] = &[
+    "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "{", "}", "!", "esac",
+];
+/// Constructs whose own words are not a program: for x in a b, case $x in.
+const HEADERS: &[&str] = &["for", "case", "select", "function"];
+
+/// Add a command, its leading keywords left out; a construct's header, or a
+/// command of keywords alone, adds nothing.
+fn push(out: &mut Vec<Command>, mut command: Command) {
+    let keywords = command
+        .argv
+        .iter()
+        .take_while(|word| KEYWORDS.contains(&word.as_str()))
+        .count();
+    command.argv.drain(..keywords);
+    if command.argv.last().is_some_and(|word| word == "}") {
+        command.argv.pop();
+    }
+    let header = command
+        .argv
+        .first()
+        .is_some_and(|word| HEADERS.contains(&word.as_str()));
+    if header || (command.argv.is_empty() && command.redirects.is_empty()) {
+        return;
+    }
+    out.push(command);
 }
 
 fn is_assignment(word: &str) -> bool {
@@ -318,7 +347,7 @@ fn tokens(line: &str) -> (Vec<Token>, Vec<String>) {
                         break;
                     }
                 }
-                if op.ends_with("<<") || op.ends_with("<<-") {
+                if (op.ends_with("<<") || op.ends_with("<<-")) && !op.ends_with("<<<") {
                     // The delimiter, quoted or not, ends the body.
                     while chars.get(i) == Some(&' ') {
                         i += 1;
@@ -472,6 +501,23 @@ mod tests {
                 vec!["rm", "-rf", "build"],
                 vec!["date"],
             ]
+        );
+    }
+
+    #[test]
+    fn keywords_are_not_programs_and_here_strings_hide_nothing() {
+        assert_eq!(
+            argv("if true; then rm -rf build; fi; for f in a b; do cat \"$f\"; done; { ls; }"),
+            [
+                vec!["true"],
+                vec!["rm", "-rf", "build"],
+                vec!["cat", "$f"],
+                vec!["ls"]
+            ]
+        );
+        assert_eq!(
+            argv("grep x <<< word\nrm -rf build\nword"),
+            [vec!["grep", "x"], vec!["rm", "-rf", "build"], vec!["word"]]
         );
     }
 

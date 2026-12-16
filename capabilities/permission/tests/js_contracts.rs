@@ -117,6 +117,11 @@ const JUDGED: (Option<PermissionDecision>, bool) = (Some(PermissionDecision::Den
 fn the_shipped_write_guard_settles_plain_commands_in_code() {
     for (command, wanted) in [
         ("sed -i s/a/b/ src/lib.rs", DENIED),
+        ("/usr/bin/sed -i s/a/b/ src/lib.rs", DENIED),
+        (
+            "/usr/bin/env FOO=1 /usr/bin/sed -i s/a/b/ src/lib.rs",
+            DENIED,
+        ),
         ("sed -i '' 's/a/b/' src/lib.rs", DENIED),
         ("perl -pi -e 's/a/b/' Cargo.toml", DENIED),
         ("echo x >> .gitignore", DENIED),
@@ -156,6 +161,8 @@ fn the_shipped_write_guard_settles_plain_commands_in_code() {
 fn the_shipped_read_guard_settles_plain_commands_in_code() {
     for (command, wanted) in [
         ("cat src/lib.rs", DENIED),
+        ("/bin/cat src/lib.rs", DENIED),
+        ("timeout 5 /bin/cat src/lib.rs", DENIED),
         ("head -n 40 docs/guide.md", DENIED),
         ("sed -n 1,80p src/cards/bluf.ts", DENIED),
         ("cat /work/app/bench/ask/ranking.json", DENIED),

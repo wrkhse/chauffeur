@@ -20,17 +20,24 @@ const WRAPPERS = {
   xargs: ["-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a"],
 };
 
+// A program's name without its folder: /bin/cat is cat.
+const base = (word) => word.slice(word.lastIndexOf("/") + 1);
+
+// The command's words after the wrappers that run it, the program named
+// without its folder.
 function unwrap(argv) {
   let at = 0;
-  while (at < argv.length && Object.hasOwn(WRAPPERS, argv[at])) {
-    const wrapper = argv[at];
+  while (at < argv.length && Object.hasOwn(WRAPPERS, base(argv[at]))) {
+    const wrapper = base(argv[at]);
     at += 1;
     while (at < argv.length && (argv[at].startsWith("-") || argv[at].includes("="))) {
       at += WRAPPERS[wrapper].includes(argv[at]) ? 2 : 1;
     }
     if (wrapper.endsWith("timeout")) at += 1;
   }
-  return argv.slice(at);
+  const words = argv.slice(at);
+  if (words.length) words[0] = base(words[0]);
+  return words;
 }
 
 // A path in the project's own tree: relative to the working folder, or under
