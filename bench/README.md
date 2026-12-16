@@ -83,7 +83,10 @@ cargo run -q -p chauffeur-bench -- verify --harbor harbor --parallel 6
 
 `harbor-run` runs every task once per variant per round, one Harbor job per
 variant and round, with each round starting one variant later so a slow hour
-is shared out. Variants come from `variants.json`: `base` is plain OpenCode V2,
+is shared out. Run again into the same `--out`, it reads the jobs Harbor
+finished (their `result.json` has a `finished_at`) instead of running them, so
+a stopped run picks up where it left off; move a job stopped part way out of
+`jobs/` first, since Harbor will not resume it under other options. Variants come from `variants.json`: `base` is plain OpenCode V2,
 the others load Chauffeur from the Linux tarball `harbor/build.sh` writes, with
 their `disable` list and `config` folder. The agent reads `GEMINI_*`, `TYPESAFE_*`,
 `SUBQ_*` and `FASTINO_*` from Harbor's own environment for the judges, so no secret goes
