@@ -319,6 +319,16 @@ pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
             ));
             break;
         }
+        // A judge that fails leaves Chauffeur blind: every trial after it
+        // would spend and measure nothing.
+        let blind = trials.iter().filter(|trial| trial.judge_failed()).count();
+        if blind * 2 > trials.len() {
+            plan.stopped = Some(format!(
+                "{name}: Chauffeur's judge failed in {blind} of {} trials (see each trial's agent/chauffeur/audit.jsonl); ${spent:.2} spent",
+                trials.len()
+            ));
+            break;
+        }
         // A pilot runs without an estimate, so its cap is checked once it is spent.
         if spent > cap {
             plan.stopped = Some(format!("spent ${spent:.2}, past the ${cap:.2} cap"));

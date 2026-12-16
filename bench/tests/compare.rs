@@ -23,6 +23,7 @@ fn trial(task: &str, reward: Option<f64>, cost: f64, seconds: f64) -> Trial {
             cost_usd: Some(cost),
         },
         agent_seconds: Some(seconds),
+        chauffeur: None,
     }
 }
 
@@ -767,4 +768,43 @@ fn a_timestamp_out_of_range_has_no_seconds() {
     ] {
         assert_eq!(harbor::seconds(stamp), None, "{stamp}");
     }
+}
+
+#[test]
+fn a_trial_whose_judge_failed_is_not_scored() {
+    use chauffeur_bench::audit::ChauffeurMetrics;
+
+    let blind = |errors: u64, calls: u64| Trial {
+        chauffeur: Some(ChauffeurMetrics {
+            jev_calls: calls,
+            jev_errors: errors,
+            ..ChauffeurMetrics::default()
+        }),
+        ..trial("t", Some(1.0), 0.01, 10.0)
+    };
+    assert!(blind(40, 40).judge_failed());
+    assert!(blind(3, 15).judge_failed());
+    // A couple of timeouts in a long trial are noise, not a dead judge.
+    assert!(!blind(2, 2).judge_failed());
+    assert!(!blind(3, 100).judge_failed());
+    assert!(!trial("t", Some(1.0), 0.01, 10.0).judge_failed());
+
+    let samples = vec![
+        sample("a", 0, trial("t", Some(1.0), 0.01, 10.0)),
+        sample("b", 0, blind(40, 40)),
+    ];
+    let names = ["a".to_string(), "b".to_string()];
+    let summaries = compare::summarize(&samples, &names, Prices::default());
+    assert_eq!(
+        (
+            summaries[1].judge_failed,
+            summaries[1].broken,
+            summaries[1].passed
+        ),
+        (1, 0, 0)
+    );
+    assert_eq!(
+        compare::compare(&samples, "a", "b", Prices::default()).pairs,
+        0
+    );
 }

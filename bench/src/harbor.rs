@@ -3,6 +3,8 @@
 //! repo and stubs, a test script that overlays `hidden/` and runs the check, and
 //! the solution as `solve.sh`), so Harbor runs each trial in its own container.
 
+use crate::audit::ChauffeurMetrics;
+use crate::stats::to_f64;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -238,6 +240,27 @@ pub struct Trial {
     pub usage: Usage,
     /// Seconds from the agent's start to its end.
     pub agent_seconds: Option<f64>,
+    /// What Chauffeur did, from the trial's `agent/chauffeur/audit.jsonl`;
+    /// none for a run without Chauffeur.
+    pub chauffeur: Option<ChauffeurMetrics>,
+}
+
+/// A trial is judged blind once this many judge calls failed, and at least
+/// `JUDGE_FAILED_SHARE` of them.
+const JUDGE_FAILED_CALLS: u64 = 3;
+const JUDGE_FAILED_SHARE: f64 = 0.2;
+
+impl Trial {
+    /// Whether Chauffeur's judge failed in this trial, so its rules, contracts
+    /// and exposure never ran: such a trial measures nothing about them, and
+    /// counts as neither a pass nor a failure.
+    #[must_use]
+    pub fn judge_failed(&self) -> bool {
+        self.chauffeur.as_ref().is_some_and(|metrics| {
+            metrics.jev_errors >= JUDGE_FAILED_CALLS
+                && to_f64(metrics.jev_errors) >= JUDGE_FAILED_SHARE * to_f64(metrics.jev_calls)
+        })
+    }
 }
 
 /// A trial's model usage; each field is missing when the agent did not report it.
@@ -375,8 +398,17 @@ pub fn read_job(job: &Path) -> Result<Vec<Trial>, String> {
             .unwrap_or(&raw.task_name)
             .to_string();
 
+        let audit = folder.join("agent/chauffeur/audit.jsonl");
+        let chauffeur = audit
+            .is_file()
+            .then(|| std::fs::read_to_string(&audit))
+            .transpose()
+            .map_err(|error| format!("read {}: {error}", audit.display()))?
+            .map(|text| crate::audit::parse(&text));
+
         trials.push(Trial {
             task,
+            chauffeur,
             reward: raw
                 .verifier_result
                 .and_then(|verifier| verifier.rewards)
@@ -525,6 +557,7 @@ mod tests {
             exception: exception.map(str::to_string),
             usage: Usage::default(),
             agent_seconds: None,
+            chauffeur: None,
         }]
     }
 
