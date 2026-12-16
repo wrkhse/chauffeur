@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use chauffeur_bench::cli::{self, Command};
 use chauffeur_bench::inputs::{self, Setup, Task};
-use chauffeur_bench::{harbor, judges, report, runner, session, verify, which};
+use chauffeur_bench::{harbor, harbor_run, judges, report, runner, session, verify, which};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -50,6 +50,27 @@ fn dispatch(root: &Path, command: Command) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Run(options) => runner::run(&root, &options).map(|()| ExitCode::SUCCESS),
+        Command::HarborRun(mut options) => {
+            let dry_run = options.dry_run;
+            if !dry_run {
+                options.harbor = which::resolve(&options.harbor)?.display().to_string();
+            }
+            let path = harbor_run::run(&root, &options)?;
+            if !dry_run {
+                println!("{}", path.display());
+            }
+
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::HarborReport {
+            dir,
+            compare,
+            prices,
+        } => print_path(harbor_run::report(
+            &dir,
+            compare.as_ref().map(|(a, b)| (a.as_str(), b.as_str())),
+            prices,
+        )?),
         Command::Prompt(options) => {
             print!("{}", runner::prompt(&root, &options)?);
 

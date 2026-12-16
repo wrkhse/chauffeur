@@ -4,10 +4,12 @@
 pub mod audit;
 pub mod cli;
 pub mod clock;
+pub mod compare;
 pub mod daemon;
 pub mod events;
 pub mod fsutil;
 pub mod harbor;
+pub mod harbor_run;
 pub mod inputs;
 pub mod jobs;
 pub mod judges;

@@ -210,7 +210,7 @@ evidence and cooldown pass.
 export default {
   // ...the contract's fields, as in its JSON form...
   decide(facts) {
-    const command = facts.resources[0].resolved;
+    const command = facts.resources[0]?.resolved ?? "";
     if (command.startsWith("cargo ")) return "negative";
     return null;
   },
@@ -222,7 +222,9 @@ export default {
 `evidence` (`resource_present`, `resource_within_workspace`,
 `resource_named_by_user`). It runs in the same sandbox as rules; an error,
 a timeout or another answer is logged and is the contract's `judge_failure`
-outcome. Only `decide` may be a function.
+outcome. Only `decide` may be a function. Keep `decide` a function of `facts` alone,
+with no clock or randomness: it runs once per request, but again if the daemon
+restarts while that request waits on Jev, and should answer the same.
 
 ### Optional System Two review
 
