@@ -117,3 +117,22 @@ fn output_inside_a_git_checkout_is_refused() {
     assert!(error.contains("inside the git checkout"), "{error}");
     assert!(chauffeur_bench::runner::outside_repos(&std::env::temp_dir()).is_ok());
 }
+
+#[test]
+fn dry_run_is_a_switch_that_takes_only_true_or_false() {
+    let dry = |args: &[&str]| match parse(args).map(|cli| cli.command) {
+        Ok(Command::HarborRun(options)) => Ok(options.dry_run),
+        Ok(other) => panic!("{other:?}"),
+        Err(error) => Err(error),
+    };
+
+    assert_eq!(dry(&["harbor-run"]), Ok(false));
+    assert_eq!(dry(&["harbor-run", "--dry-run"]), Ok(true));
+    assert_eq!(dry(&["harbor-run", "--dry-run=true"]), Ok(true));
+    assert_eq!(dry(&["harbor-run", "--dry-run=false"]), Ok(false));
+    assert!(
+        dry(&["harbor-run", "--dry-run=no"])
+            .unwrap_err()
+            .contains("true or false")
+    );
+}

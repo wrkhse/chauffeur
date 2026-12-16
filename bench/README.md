@@ -79,6 +79,50 @@ harbor run -p /tmp/chauffeur-harbor -a oracle
 cargo run -q -p chauffeur-bench -- verify --harbor harbor --parallel 6
 ```
 
+### Comparing variants in Harbor
+
+`harbor-run` runs every task once per variant per round, one Harbor job per
+variant and round, with each round starting one variant later so a slow hour
+is shared out. Variants come from `variants.json`: `base` is plain OpenCode V2,
+the others load Chauffeur from the Linux tarball `harbor/build.sh` writes, with
+their `disable` list and `config` folder. The agent reads `TYPESAFE_*`, `SUBQ_*`
+and `FASTINO_*` from Harbor's own environment for the judges, so no secret goes
+on a command line; Harbor passes the model's own key. Harbor has no
+`opencode-go` provider, so for those models `harbor-run` passes
+`--api-key-name OPENCODE_API_KEY` and Harbor reads the key from its environment.
+A free model (Muse Ember) reports no cost: give `--price-in 0 --price-out 0` to
+declare it free, else its trials' cost is unknown and the run stops after the
+first job.
+
+```sh
+# A pilot: one trial runs without an estimate; past its cap, the report says so
+cargo run -q -p chauffeur-bench -- harbor-run --tasks fix-failing-test --variants full \
+  --trials 1 --model opencode-go/muse-ember-1.1-free --tarball harbor/dist/chauffeur-0.1.0-linux-arm64.tar.gz \
+  --max-usd 0.5 --out harbor-pilot
+
+# What it would run and cost, estimated from a pilot's trials; spends nothing
+cargo run -q -p chauffeur-bench -- harbor-run --dry-run --variants base,full \
+  --trials 3 --model opencode-go/muse-ember-1.1-free --estimate-from harbor-pilot
+
+# The run: --max-usd and, beyond one trial, --estimate-from are required. It
+# stops before a job that would pass the cap, and after a job with a trial
+# whose cost is unknown (no cost or tokens reported, or a price missing).
+# Prices (dollars per million tokens) cost trials that reported tokens only.
+cargo run -q -p chauffeur-bench -- harbor-run --variants base,full --trials 3 \
+  --model opencode-go/muse-ember-1.1-free --tarball harbor/dist/chauffeur-0.1.0-linux-arm64.tar.gz \
+  --max-usd 5 --estimate-from harbor-pilot --out harbor-results
+
+# Rebuild the report, or compare two variants of it
+cargo run -q -p chauffeur-bench -- harbor-report harbor-results --compare base,full
+```
+
+`report.md` gives each variant's pass rate with a 95% Wilson interval, broken
+trials (no reward), mean cost, agent time and tokens; then each variant against
+the first, paired by task and round: the pairs only one side passed with
+McNemar's exact p value, and the mean paired difference in cost and agent time
+with a 95% bootstrap interval. A difference counts as significant when p < 0.05
+or the interval leaves out zero.
+
 ## Commands
 
 ```sh
