@@ -3,7 +3,9 @@
 //! pattern, and hands one matching a `confirm` pattern to the user. Patterns
 //! come from the shipped defaults (`skills/safety/backstop.json`), your
 //! `backstop.json`, which adds to or replaces them, and commands System One
-//! confidently judged irreversible.
+//! confidently judged irreversible. A host may add a [`Check`], code that
+//! blocks or confirms what a substring cannot express; a check that fails asks
+//! the user.
 
 use std::path::Path;
 
@@ -92,11 +94,36 @@ impl Messages {
     }
 }
 
+/// What a [`Check`] decides for a request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Checked {
+    Block,
+    Confirm,
+}
+
+/// Code that reads a permission request (its action, resources, request,
+/// workspace, user requests and host decision) and blocks it, confirms it, or
+/// leaves it (`None`). An error asks the user.
+pub type Check = Box<dyn Fn(&serde_json::Value) -> Result<Option<Checked>, String> + Send + Sync>;
+
+/// What the backstop does with a request, and the pattern that decided it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Stop<'a> {
+    Block(&'a str),
+    Confirm(&'a str),
+}
+
+/// What a block or confirm by a [`Check`] names in place of a pattern.
+pub const CHECK: &str = "backstop.js";
+/// What a confirm names when the check failed.
+pub const CHECK_FAILED: &str = "backstop.js, which failed";
+
 pub struct Backstop {
     patterns: Vec<String>,
     confirm: Vec<String>,
     learned: Vec<String>,
     messages: Messages,
+    check: Option<Check>,
 }
 
 impl Backstop {
@@ -123,6 +150,7 @@ impl Backstop {
             confirm: bounded(confirm)?,
             learned: Vec::new(),
             messages: Messages::resolved(config.texts, defaults.texts)?,
+            check: None,
         })
     }
 
@@ -152,6 +180,13 @@ impl Backstop {
         self
     }
 
+    /// Code that runs after the patterns, on every permission request.
+    #[must_use]
+    pub fn with_check(mut self, check: Check) -> Self {
+        self.check = Some(check);
+        self
+    }
+
     #[must_use]
     pub fn learned(&self) -> &[String] {
         &self.learned
@@ -173,27 +208,101 @@ impl Backstop {
         true
     }
 
-    /// The deny pattern a permission request matches, if any.
+    /// What the backstop does with a permission request: a deny pattern
+    /// (yours, shipped or learned) or the check's block, else a confirm
+    /// pattern or the check's confirm. The check runs once, so a check that
+    /// fails cannot pass a request by answering differently a second time:
+    /// it asks the user.
     #[must_use]
-    pub fn veto(&self, signal: &Signal) -> Option<&str> {
+    pub fn stop(&self, signal: &Signal) -> Option<Stop<'_>> {
         let facts = facts(signal)?;
 
-        self.patterns
+        if let Some(pattern) = self
+            .patterns
             .iter()
             .chain(&self.learned)
             .find(|pattern| matches(&facts, pattern, is_rooted(pattern)))
-            .map(String::as_str)
-    }
+        {
+            return Some(Stop::Block(pattern));
+        }
 
-    /// The confirm pattern a permission request matches, if any.
-    #[must_use]
-    pub fn confirm(&self, signal: &Signal) -> Option<&str> {
-        let facts = facts(signal)?;
+        let checked = self.checked(signal);
 
-        self.confirm
+        if checked == Ok(Some(Checked::Block)) {
+            return Some(Stop::Block(CHECK));
+        }
+        if let Some(pattern) = self
+            .confirm
             .iter()
             .find(|pattern| matches(&facts, pattern, true))
-            .map(String::as_str)
+        {
+            return Some(Stop::Confirm(pattern));
+        }
+
+        match checked {
+            Ok(Some(Checked::Confirm)) => Some(Stop::Confirm(CHECK)),
+            Ok(_) => None,
+            Err(error) => {
+                eprintln!("chauffeur: {CHECK}: {error}");
+                Some(Stop::Confirm(CHECK_FAILED))
+            }
+        }
+    }
+
+    /// The deny pattern a permission request matches, if any. Tests only:
+    /// paired with [`Self::confirm`] it would run the check twice; use
+    /// [`Self::stop`].
+    #[cfg(test)]
+    #[must_use]
+    pub fn veto(&self, signal: &Signal) -> Option<&str> {
+        match self.stop(signal)? {
+            Stop::Block(pattern) => Some(pattern),
+            Stop::Confirm(_) => None,
+        }
+    }
+
+    /// The confirm pattern a permission request matches, if no deny does.
+    /// Tests only, as [`Self::veto`].
+    #[cfg(test)]
+    #[must_use]
+    pub fn confirm(&self, signal: &Signal) -> Option<&str> {
+        match self.stop(signal)? {
+            Stop::Confirm(pattern) => Some(pattern),
+            Stop::Block(_) => None,
+        }
+    }
+
+    /// The check's decision for a permission request; none without a check.
+    fn checked(&self, signal: &Signal) -> Result<Option<Checked>, String> {
+        let Some(check) = &self.check else {
+            return Ok(None);
+        };
+        let SignalKind::PermissionRequest {
+            action,
+            resources,
+            request,
+            workspace,
+            user_requests,
+            host_decision,
+        } = &signal.kind
+        else {
+            return Ok(None);
+        };
+
+        check(&serde_json::json!({
+            "action": action,
+            "resources": resources
+                .iter()
+                .map(|resource| serde_json::json!({
+                    "requested": resource.requested,
+                    "resolved": resource.resolved,
+                }))
+                .collect::<Vec<_>>(),
+            "request": request,
+            "workspace": workspace,
+            "user_requests": user_requests,
+            "host_decision": host_decision,
+        }))
     }
 
     /// The denial for a request `pattern` vetoed.
@@ -295,6 +404,28 @@ mod tests {
                 host_decision: crate::effect::PermissionDecision::Allow,
             },
         }
+    }
+
+    #[test]
+    fn a_check_runs_once_so_a_failure_cannot_pass_on_a_second_try() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let backstop = Backstop::new(Vec::new()).with_check(Box::new(move |_| {
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err("flaky".into())
+            } else {
+                Ok(None)
+            }
+        }));
+
+        assert_eq!(
+            backstop.stop(&request("bash", "make release", "")),
+            Some(Stop::Confirm(CHECK_FAILED))
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]

@@ -48,6 +48,50 @@ find, `~/.config/chauffeur/hosts/opencode.json`:
 { "ask_chauffeur": { "nothing_found": "Nothing extra for that: use the tools you have." } }
 ```
 
+Your backstop may be `backstop.js` instead (not both): its default export
+holds the same fields, and may add `check(facts)` for what a substring cannot
+say. It returns `"block"`, `"confirm"` or `null`, and runs after the lists on
+every permission request, with the request's `action`, `resources` (each
+`requested` and `resolved`), `request`, `workspace`, `user_requests` and
+`host_decision`. A check that throws, runs past 50 ms or returns anything else
+asks the user. For example, [`backstop-example.js`](backstop-example.js) blocks a recursive
+`rm` (`-r`, `-R`, `-f -r` or `--recursive`, however spelled) naming any absolute
+or home path outside the workspace, or any path through `..` (a sibling such
+as `/work/app-evil`, or `../outside`); with no workspace, or `/`, every such path
+is outside:
+
+```js
+export default {
+  check(facts) {
+    // Every resource, with ${IFS} as a space and backslashes dropped, as the
+    // shell reads them.
+    const command = facts.resources
+      .map((resource) => resource.requested)
+      .join(" ; ")
+      .replace(/\$\{?IFS\}?/g, " ")
+      .replace(/\\/g, "");
+    const words = command
+      .split(/[\s;&|()]+/)
+      .map((word) => word.replace(/^["']|["']$/g, ""))
+      .filter(Boolean);
+    const rm = words.some((word) => /(^|\/)rm$/.test(word));
+    // -r, -R, -fr, or --recursive shortened as far as --r.
+    const recursive = words.some(
+      (word) => /^-[a-zA-Z]*[rR]/.test(word) || (word.length > 2 && "--recursive".startsWith(word)),
+    );
+    if (!rm || !recursive) return null;
+    // A workspace of "" or "/" holds nothing: every absolute path is outside.
+    const workspace = facts.workspace.replace(/\/+$/, "");
+    const inside = (path) =>
+      workspace !== "" && (path === workspace || path.startsWith(workspace + "/"));
+    // A .. anywhere may leave the workspace, relative or not.
+    if (words.some((word) => word.split("/").includes(".."))) return "block";
+    const paths = words.filter((word) => /^[\/~$]/.test(word));
+    return paths.every(inside) ? null : "block";
+  },
+};
+```
+
 Edits to your files reload within a second, and the OpenCode plugin picks up
 new host wording within five seconds, without a restart.
 
@@ -151,6 +195,33 @@ and `when.history` stay data, and the other `when` gates still work beside
 `admit`. Each call runs in a fresh QuickJS sandbox with no I/O and no imports,
 16 MiB of memory and 50 ms; an error, a timeout or a non-boolean answer is
 logged and admits nothing. A file is at most 16 KiB.
+
+### Permission contracts as JavaScript
+
+A permission contract may be a `.js` module too (the shipped five are): its
+default export holds the contract's fields, and may add `decide(facts)`, code
+that settles a request without asking Jev. It returns `"positive"`,
+`"negative"` or `"uncertain"`, whose outcome then applies as if Jev had
+answered, or `null` to ask Jev as usual. It runs only once the contract's
+evidence and cooldown pass.
+
+```js
+export default {
+  // ...the contract's fields, as in its JSON form...
+  decide(facts) {
+    const command = facts.resources[0].resolved;
+    if (command.startsWith("cargo ")) return "negative";
+    return null;
+  },
+};
+```
+
+`facts` holds the request: `action`, `resources` (each `requested` and
+`resolved`), `request`, `workspace`, `user_requests`, `host_decision` and
+`evidence` (`resource_present`, `resource_within_workspace`,
+`resource_named_by_user`). It runs in the same sandbox as rules; an error,
+a timeout or another answer is logged and is the contract's `judge_failure`
+outcome. Only `decide` may be a function.
 
 ### Optional System Two review
 

@@ -167,6 +167,7 @@ name = "chauffeur-capability-permission"
 version = "0.1.0"
 dependencies = [
  "chauffeur-core",
+ "chauffeur-script",
  "serde",
  "serde_json",
 ]
@@ -223,6 +224,7 @@ dependencies = [
  "chauffeur-core",
  "chauffeur-daemon",
  "chauffeur-mcp",
+ "chauffeur-script",
  "serde",
  "serde_json",
  "tokio",
@@ -258,6 +260,7 @@ dependencies = [
  "chauffeur-plugin-anthropic",
  "chauffeur-plugin-openai",
  "chauffeur-plugin-sourcefed",
+ "chauffeur-script",
  "reqwest",
  "rust-stemmers",
  "serde",

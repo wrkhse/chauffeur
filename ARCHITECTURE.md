@@ -110,7 +110,10 @@ failed step, so retrying could repeat it." The **safety backstop** is the only
 other deterministic gate: a last-resort veto on irreversible harm. The engine
 checks every permission request's action, resources, and stated reason against
 shipped patterns in `skills/safety/backstop.json` (compiled into the binary)
-and optional `$CHAUFFEUR_CONFIG_DIR/backstop.json` patterns. The config adds by
+and optional `$CHAUFFEUR_CONFIG_DIR/backstop.json` patterns, or `backstop.js`,
+whose `check(facts)` may block or confirm a request in code after the
+patterns (the daemon runs it in QuickJS; core only holds the hook, so its
+wasm build stays script-free; a failing check asks the user). The config adds by
 default or replaces shipped patterns with `"replace": true`. Shell permission
 requests also ask Jev about irreversible harm; a confident yes denies the call
 and adds its command to `$CHAUFFEUR_STATE_DIR/learned-backstop.json` immediately.
@@ -411,14 +414,16 @@ what each hands over.
 Contracts and Chauffeur-owned skills live apart from the code, in the
 top-level `skills/` folder, loaded from `CHAUFFEUR_SKILLS_DIR` (default
 `~/.config/chauffeur/skills`, usually a symlink to that folder):
-`permission/` holds strict JSON permission contracts, `rules/` strict JSON
-rules, and `handoff/` skills that rules hand over (`slack-cli`, `jira-cli`, `twitter-cli`), linked into a
+`permission/` holds permission contracts and `rules/` rules, each a
+JavaScript module or strict JSON, and `handoff/` skills that rules hand over (`slack-cli`, `jira-cli`, `twitter-cli`), linked into a
 directory OpenCode reads. A missing directory means no contracts of that
 kind.
 
 ### Permission
 
-Contracts in `skills/permission/` (strict JSON, validated at daemon start;
+Contracts in `skills/permission/` (JavaScript or strict JSON, validated at
+daemon start; a JavaScript contract's `decide(facts)` may settle a request's
+branch with no question;
 `chauffeur skill validate PATH` checks one) are the permission capability's
 configuration. The adapter reports every request the host does not deny,
 with the host's own decision. Task-approval contracts judge only requests the
