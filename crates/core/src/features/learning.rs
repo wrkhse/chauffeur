@@ -144,6 +144,7 @@ const DESTRUCTIVE: &[&str] = &[
     "fdisk",
     "diskutil",
     "mv",
+    "cp",
     "crontab",
     "launchctl",
     "chmod",
@@ -223,10 +224,41 @@ const INTERPRETERS: &[&str] = &[
     "osascript",
     "eval",
 ];
-/// Commands that run the command after them.
-const WRAPPERS: &[&str] = &[
-    "sudo", "doas", "env", "nice", "nohup", "time", "command", "exec", "xargs",
+/// Commands that run the command after them, with the options of each that
+/// take a value. Any other option is taken to stand alone.
+const WRAPPERS: &[(&str, &[&str])] = &[
+    (
+        "env",
+        &["-u", "--unset", "-C", "--chdir", "-S", "--split-string"],
+    ),
+    ("nice", &["-n", "--adjustment"]),
+    ("nohup", &[]),
+    ("time", &["-f", "--format", "-o", "--output"]),
+    ("command", &[]),
+    ("exec", &["-a"]),
+    ("timeout", &["-s", "--signal", "-k", "--kill-after"]),
+    ("gtimeout", &["-s", "--signal", "-k", "--kill-after"]),
+    ("stdbuf", &["-i", "-o", "-e"]),
+    ("ionice", &["-c", "-n", "-p"]),
+    ("caffeinate", &["-t", "-w"]),
+    (
+        "xargs",
+        &[
+            "-I",
+            "-n",
+            "-P",
+            "-L",
+            "-d",
+            "-E",
+            "-s",
+            "-a",
+            "--max-args",
+            "--max-procs",
+        ],
+    ),
 ];
+/// Wrappers that run a command as someone else: always asked about.
+const ELEVATORS: &[&str] = &["sudo", "doas", "su", "pkexec", "runuser"];
 
 /// Whether a shell command line could do irreversible harm, so System One
 /// is asked about it: a program that deletes or overwrites, a service or
@@ -249,15 +281,23 @@ pub fn may_destroy(line: &str) -> bool {
     }
 
     commands.iter().any(|command| {
-        let mut argv: Vec<&str> = command.argv.iter().map(String::as_str).collect();
-        while argv.first().is_some_and(|word| WRAPPERS.contains(word)) {
-            argv.remove(0);
-            while argv
-                .first()
-                .is_some_and(|word| word.starts_with('-') || word.contains('='))
-            {
-                argv.remove(0);
-            }
+        let argv = unwrap(&command.argv);
+        if command
+            .argv
+            .first()
+            .is_some_and(|first| ELEVATORS.contains(&first.as_str()))
+        {
+            return true;
+        }
+        // A wrapper's option this does not know could leave its value as the
+        // program: any destructive program among the words is asked about.
+        if argv.len() < command.argv.len()
+            && command
+                .argv
+                .iter()
+                .any(|word| DESTRUCTIVE.contains(&word.as_str()) || word == "git")
+        {
+            return true;
         }
         let Some((&program, args)) = argv.split_first() else {
             return false;
@@ -276,6 +316,12 @@ pub fn may_destroy(line: &str) -> bool {
         overwrites
             || DESTRUCTIVE.contains(&program)
             || program.starts_with("mkfs")
+            || (matches!(program, "sed" | "gsed" | "perl")
+                && args.iter().any(|arg| {
+                    arg.starts_with("--in-place")
+                        || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains('i'))
+                }))
+            || (program == "tee" && !args.iter().any(|arg| matches!(*arg, "-a" | "--append")))
             || (SERVICES.contains(&program)
                 && args.iter().any(|arg| {
                     let arg = arg.to_ascii_lowercase();
@@ -310,32 +356,66 @@ fn git_destroys(args: &[&str]) -> bool {
         return false;
     };
     let has = |words: &[&str]| rest.iter().any(|arg| words.contains(arg));
+    // A short option, alone or in a cluster such as -uf.
+    let short = |letter: char| {
+        rest.iter()
+            .any(|arg| arg.starts_with('-') && !arg.starts_with("--") && arg.contains(letter))
+    };
 
     match sub {
         "clean" | "filter-branch" | "filter-repo" => true,
         "reset" => has(&["--hard", "--merge", "--keep"]),
         "push" => {
-            has(&[
-                "-f",
-                "--force",
-                "--force-with-lease",
-                "--delete",
-                "-d",
-                "--mirror",
-                "--prune",
-            ]) || rest.iter().any(|arg| {
-                arg.starts_with("--force") || arg.starts_with('+') || arg.starts_with(':')
-            })
+            short('f')
+                || short('d')
+                || rest.iter().any(|arg| {
+                    arg.starts_with("--force")
+                        || matches!(*arg, "--delete" | "--mirror" | "--prune")
+                        || arg.starts_with('+')
+                        || arg.starts_with(':')
+                })
         }
-        "branch" => has(&["-D", "-d", "--delete", "-f", "--force"]),
-        "checkout" | "restore" => has(&["--", "-f", "--force", ".", "--worktree", "-W"]),
+        "branch" => short('D') || short('d') || short('f') || has(&["--delete", "--force"]),
+        // Checking out a path discards its changes, and a path cannot be told
+        // from a branch here: only a new or switched-to branch is left alone.
+        "checkout" => !(has(&["-b", "-B", "--orphan", "-"]) || rest.is_empty()),
+        // Only unstaging leaves the working tree alone.
+        "restore" => !has(&["--staged", "-S"]) || has(&["--worktree", "-W"]),
+        "switch" => short('f') || has(&["--discard-changes", "--force"]),
         "stash" => has(&["drop", "clear"]),
-        "update-ref" | "tag" => has(&["-d", "--delete"]),
+        "update-ref" | "tag" => short('d') || has(&["--delete"]),
         "reflog" => has(&["expire", "delete"]),
         "worktree" => has(&["remove", "prune"]),
         "gc" => rest.iter().any(|arg| arg.starts_with("--prune")),
         _ => false,
     }
+}
+
+/// A command's words after the wrappers that run it, with their options and
+/// those options' values left out.
+fn unwrap(argv: &[String]) -> Vec<&str> {
+    let mut words: Vec<&str> = argv.iter().map(String::as_str).collect();
+    while let Some(valued) = words
+        .first()
+        .and_then(|first| WRAPPERS.iter().find(|(name, _)| name == first))
+        .map(|(_, valued)| *valued)
+    {
+        let wrapper = words.remove(0);
+        while let Some(&word) = words.first() {
+            if valued.contains(&word) {
+                words.drain(..2.min(words.len()));
+            } else if word.starts_with('-') || word.contains('=') {
+                words.remove(0);
+            } else {
+                break;
+            }
+        }
+        // timeout's duration comes before its command.
+        if matches!(wrapper, "timeout" | "gtimeout") && !words.is_empty() {
+            words.remove(0);
+        }
+    }
+    words
 }
 
 /// One question per unknown shape found while redacting, at most
@@ -463,6 +543,19 @@ mod tests {
             "bash -c 'rm -rf $DIR'",
             "python3 - <<'EOF'\nimport shutil\nEOF",
             "sudo mv a b",
+            "sudo -u deploy rm -rf x",
+            "nice -n 10 rm -rf x",
+            "env -u FOO rm -rf x",
+            "timeout 30 rm -rf x",
+            "timeout -s KILL 30s git clean -fd",
+            "git push -uf origin main",
+            "git checkout src/lib.rs",
+            "git restore src/lib.rs",
+            "git branch -Dq old",
+            "echo \"$(rm -rf build)\"",
+            "sed -i 's/a/b/' /etc/hosts",
+            "cp a.txt b.txt",
+            "rg x | tee out.md",
             "dd if=/dev/zero of=disk",
         ] {
             assert!(may_destroy(command), "{command}");
@@ -480,6 +573,12 @@ mod tests {
             "cargo test > /tmp/out.txt 2>&1",
             "echo done >> log.txt",
             "python3 scripts/generate.py",
+            "git checkout -b feat/x",
+            "git restore --staged src/lib.rs",
+            "git push -u origin feat/x",
+            "timeout 30 cargo test",
+            "env RUST_LOG=debug cargo run",
+            "rg x | tee -a notes.md",
         ] {
             assert!(!may_destroy(command), "{command}");
         }

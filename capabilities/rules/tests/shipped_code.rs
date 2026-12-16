@@ -190,6 +190,8 @@ fn grep_recursive_needs_a_search_of_files() {
             ("rg -n 'fn main' src", true),
             ("rg TODO", true),
             ("git grep -n parse", true),
+            ("timeout 30 nice -n 5 rg -n parse src", true),
+            ("echo \"$(grep -rn parse src)\"", true),
             ("grep -n parse src/lib.rs", true),
             ("cargo test 2>&1 | rg FAILED", false),
             ("ps aux | grep node", false),

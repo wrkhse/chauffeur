@@ -99,7 +99,8 @@ enum Token {
 pub fn commands(line: &str) -> Vec<Command> {
     let mut out = Vec::new();
     let mut current = Command::default();
-    let mut tokens = tokens(line).into_iter().peekable();
+    let (tokens, nested) = tokens(line);
+    let mut tokens = tokens.into_iter().peekable();
     let mut piped_next = false;
 
     while let Some(token) = tokens.next() {
@@ -139,6 +140,10 @@ pub fn commands(line: &str) -> Vec<Command> {
         current.piped = piped_next;
         out.push(current);
     }
+    // Substitutions inside double quotes run too.
+    for text in nested {
+        out.extend(commands(&text));
+    }
 
     out
 }
@@ -151,9 +156,12 @@ fn is_assignment(word: &str) -> bool {
     })
 }
 
-fn tokens(line: &str) -> Vec<Token> {
+/// The line's tokens, and the text of each command substitution found inside
+/// double quotes, which runs as its own commands.
+fn tokens(line: &str) -> (Vec<Token>, Vec<String>) {
     let chars: Vec<char> = line.chars().collect();
     let mut out = Vec::new();
+    let mut nested = Vec::new();
     let mut word = String::new();
     let mut in_word = false;
     let mut in_backtick = false;
@@ -183,6 +191,13 @@ fn tokens(line: &str) -> Vec<Token> {
                 in_word = true;
                 i += 1;
                 while i < chars.len() && chars[i] != '"' {
+                    if let Some(end) = substitution_end(&chars, i) {
+                        let start = if chars[i] == '$' { i + 2 } else { i + 1 };
+                        nested.push(chars[start..end.min(chars.len())].iter().collect());
+                        word.extend(&chars[i..=end.min(chars.len() - 1)]);
+                        i = end + 1;
+                        continue;
+                    }
                     if chars[i] == '\\' && i + 1 < chars.len() && "\"\\$`\n".contains(chars[i + 1])
                     {
                         i += 1;
@@ -334,7 +349,33 @@ fn tokens(line: &str) -> Vec<Token> {
     }
     flush(&mut out, &mut word, &mut in_word);
 
-    out
+    (out, nested)
+}
+
+/// Where a command substitution starting at `at` ($( or a backtick) ends:
+/// the index of its closing ) or backtick, or the line's end.
+fn substitution_end(chars: &[char], at: usize) -> Option<usize> {
+    if chars[at] == '`' {
+        let end = chars[at + 1..].iter().position(|&c| c == '`')?;
+        return Some(at + 1 + end);
+    }
+    if chars[at] != '$' || chars.get(at + 1) != Some(&'(') {
+        return None;
+    }
+    let mut depth = 0;
+    for (index, &c) in chars.iter().enumerate().skip(at + 1) {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(chars.len())
 }
 
 #[cfg(test)]
@@ -420,6 +461,18 @@ mod tests {
             Some(("echo \"hi\"\nsed -i s/a/b/ src/a.r".into(), None))
         );
         assert_eq!(tool_command(r#"{"url":"https://x"}"#), None);
+    }
+
+    #[test]
+    fn a_substitution_inside_double_quotes_is_a_command_too() {
+        assert_eq!(
+            argv(r#"echo "$(rm -rf build)" "`date`""#),
+            [
+                vec!["echo", "$(rm -rf build)", "`date`"],
+                vec!["rm", "-rf", "build"],
+                vec!["date"],
+            ]
+        );
     }
 
     #[test]

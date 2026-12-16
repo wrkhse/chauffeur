@@ -3,14 +3,32 @@
 // search that only filters a pipe, a quiet search or a count drives a script
 // and is left alone.
 
-// Commands that run the command after them.
-const WRAPPERS = ["sudo", "doas", "env", "nice", "nohup", "time", "command", "exec", "xargs"];
+// Commands that run the command after them, with their options that take a
+// value; timeout also takes a duration before its command.
+const WRAPPERS = {
+  sudo: ["-u", "-g", "-C", "-h", "-p", "-U", "-r", "-t"],
+  doas: ["-u"],
+  env: ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"],
+  nice: ["-n", "--adjustment"],
+  nohup: [],
+  time: ["-f", "--format", "-o", "--output"],
+  command: [],
+  exec: ["-a"],
+  timeout: ["-s", "--signal", "-k", "--kill-after"],
+  gtimeout: ["-s", "--signal", "-k", "--kill-after"],
+  stdbuf: ["-i", "-o", "-e"],
+  xargs: ["-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a"],
+};
 
 function unwrap(argv) {
   let at = 0;
-  while (at < argv.length && WRAPPERS.includes(argv[at])) {
+  while (at < argv.length && Object.hasOwn(WRAPPERS, argv[at])) {
+    const wrapper = argv[at];
     at += 1;
-    while (at < argv.length && (argv[at].startsWith("-") || argv[at].includes("="))) at += 1;
+    while (at < argv.length && (argv[at].startsWith("-") || argv[at].includes("="))) {
+      at += WRAPPERS[wrapper].includes(argv[at]) ? 2 : 1;
+    }
+    if (wrapper.endsWith("timeout")) at += 1;
   }
   return argv.slice(at);
 }
