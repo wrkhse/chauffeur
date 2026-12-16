@@ -141,7 +141,7 @@ impl SkillTexts {
                 &self.offer_item,
                 &["skill", "description"][..],
             ),
-            ("texts.offer_label", &self.offer_label, &[][..]),
+            ("texts.offer_label", &self.offer_label, &["skills"][..]),
         ] {
             template.check(field, allowed)?;
         }
