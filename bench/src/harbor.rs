@@ -371,6 +371,16 @@ pub fn is_trial(folder: &Path) -> bool {
         .is_some_and(|name| name.contains("__"))
 }
 
+/// Whether Harbor finished the job in `job`: its summary `result.json`
+/// has a `finished_at`. A job stopped part way has none.
+#[must_use]
+pub fn finished(job: &Path) -> bool {
+    std::fs::read_to_string(job.join("result.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .is_some_and(|summary| summary["finished_at"].is_string())
+}
+
 /// The trials of a finished Harbor job folder, sorted by task: the
 /// `result.json` of each `<task>__<id>` folder in it. Other folders, and the
 /// job's own summary `result.json`, are not trials.
@@ -633,6 +643,24 @@ mod tests {
             agent_seconds: None,
             chauffeur: None,
         }]
+    }
+
+    #[test]
+    fn only_a_job_with_a_finish_time_is_finished() {
+        let dir =
+            std::env::temp_dir().join(format!("chauffeur-bench-finished-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        assert!(!finished(&dir));
+        std::fs::write(dir.join("result.json"), r#"{"finished_at": null}"#).unwrap();
+        assert!(!finished(&dir));
+        std::fs::write(
+            dir.join("result.json"),
+            r#"{"finished_at": "2026-12-16T12:31:01"}"#,
+        )
+        .unwrap();
+        assert!(finished(&dir));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
