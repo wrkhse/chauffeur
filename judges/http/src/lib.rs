@@ -1,4 +1,5 @@
-//! Shared `/v1/systemone` transport for hosted decision judges.
+//! Shared `/v1/systemone` transport for hosted decision judges, and Google's
+//! Decisions API, which asks the same questions in another envelope.
 //!
 //! The engine redacts state and questions before calling a judge. Providers
 //! supply only their name, endpoint, credentials and model defaults.
@@ -6,7 +7,7 @@
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chauffeur_core::{
@@ -31,6 +32,7 @@ pub struct HttpConfig {
 
 pub struct HttpClient {
     glide: bool,
+    gemini: bool,
     name: &'static str,
     http: reqwest::blocking::Client,
     endpoint: String,
@@ -49,6 +51,7 @@ impl HttpClient {
 
         Ok(Self {
             glide: false,
+            gemini: false,
             name,
             http,
             endpoint: format!("{}/v1/systemone", config.base_url.trim_end_matches('/')),
@@ -66,13 +69,28 @@ impl HttpClient {
         Ok(client)
     }
 
+    /// Google's Decisions API: `POST /v1beta/decisions` with the state as `input`
+    /// and an `x-goog-api-key` header. Its question IDs must match
+    /// `[A-Za-z0-9_-]{1,64}`, so each is sent as `q0`, `q1`, … and named back.
+    pub fn new_gemini(config: HttpConfig) -> Result<Self, String> {
+        let base_url = config.base_url.trim_end_matches('/').to_string();
+        let mut client = Self::new("gemini", config)?;
+        client.gemini = true;
+        client.endpoint = format!("{base_url}/v1beta/decisions");
+        Ok(client)
+    }
+
     fn call(&self, body: &Value, timeout: Option<Duration>) -> Result<Vec<Answer>, SystemOneError> {
         let mut request = self.http.post(&self.endpoint);
         if let Some(timeout) = timeout {
             request = request.timeout(timeout);
         }
+        request = if self.gemini {
+            request.header("x-goog-api-key", &self.api_key)
+        } else {
+            request.bearer_auth(&self.api_key)
+        };
         let response = request
-            .bearer_auth(&self.api_key)
             .json(body)
             .send()
             .map_err(|error| SystemOneError(format!("{} request: {error}", self.name)))?;
@@ -99,35 +117,37 @@ impl HttpClient {
 
         parse_answers(self.name, &bytes, self.glide)
     }
+}
 
-    /// Best effort: a recording that cannot be written never fails a judgment.
-    fn record(
-        &self,
-        body: &Value,
-        result: &Result<Vec<Answer>, SystemOneError>,
-        elapsed: Duration,
-    ) {
-        let Some(path) = &self.record else { return };
-        let outcome = match result {
-            Ok(answers) => json!({ "answers": answers_json(answers) }),
-            Err(error) => json!({ "error": error.0 }),
-        };
-        let line = json!({
-            "provider": self.name,
-            "at_ms": SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis()),
-            "elapsed_ms": elapsed.as_millis(),
-            "request": body,
-            "reply": outcome,
-        });
-        let written = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .and_then(|mut file| file.write_all(format!("{line}\n").as_bytes()));
+/// Append one judgment to `path` as a JSONL line. Best effort: a recording that
+/// cannot be written never fails a judgment.
+fn record(
+    path: Option<&Path>,
+    provider: &str,
+    body: &Value,
+    result: &Result<Vec<Answer>, SystemOneError>,
+    elapsed: Duration,
+) {
+    let Some(path) = path else { return };
+    let outcome = match result {
+        Ok(answers) => json!({ "answers": answers_json(answers) }),
+        Err(error) => json!({ "error": error.0 }),
+    };
+    let line = json!({
+        "provider": provider,
+        "at_ms": SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis()),
+        "elapsed_ms": elapsed.as_millis(),
+        "request": body,
+        "reply": outcome,
+    });
+    let written = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(format!("{line}\n").as_bytes()));
 
-        if let Err(error) = written {
-            eprintln!("chauffeur: record judgment to {}: {error}", path.display());
-        }
+    if let Err(error) = written {
+        eprintln!("chauffeur: record judgment to {}: {error}", path.display());
     }
 }
 
@@ -136,7 +156,16 @@ impl HttpClient {
 /// API, because a reply is never echoed otherwise: its text carries the
 /// context that was judged. Add a name here once a provider is seen to send it.
 fn error_type(bytes: &[u8]) -> String {
-    const KNOWN: &[&str] = &["max_tokens_exceeded", "context_length_exceeded"];
+    const KNOWN: &[&str] = &[
+        "max_tokens_exceeded",
+        "context_length_exceeded",
+        // Google's canonical statuses, in `{"error": {"status": ...}}`.
+        "INVALID_ARGUMENT",
+        "UNAUTHENTICATED",
+        "PERMISSION_DENIED",
+        "RESOURCE_EXHAUSTED",
+        "UNAVAILABLE",
+    ];
 
     let body = serde_json::from_slice::<Value>(bytes).ok();
     let named = body
@@ -145,6 +174,7 @@ fn error_type(bytes: &[u8]) -> String {
             body.get("detail")
                 .and_then(|detail| detail.get("error_type"))
                 .or_else(|| body.get("error_type"))
+                .or_else(|| body.get("error").and_then(|error| error.get("status")))
                 .and_then(Value::as_str)
         })
         .filter(|reason| KNOWN.contains(reason));
@@ -208,17 +238,60 @@ impl HttpClient {
             body["store"] = json!(false);
         }
         let started = Instant::now();
-        let result = self.call(&body, timeout).and_then(|answers| {
+        let result = if self.gemini {
+            self.call(&gemini_body(&body, questions), timeout)
+                .map(|answers| named_back(answers, questions))
+        } else {
+            self.call(&body, timeout)
+        }
+        .and_then(|answers| {
             validate_answers(questions, &answers)?;
             Ok(answers)
         });
 
-        self.record(&body, &result, started.elapsed());
+        record(
+            self.record.as_deref(),
+            self.name,
+            &body,
+            &result,
+            started.elapsed(),
+        );
 
         result
     }
 }
 
+/// The Decisions API's body: `input` for `state`, and each question renamed `q{index}`.
+fn gemini_body(body: &Value, questions: &[Question]) -> Value {
+    let renamed: Map<String, Value> = questions
+        .iter()
+        .enumerate()
+        .map(|(index, question)| (format!("q{index}"), body["questions"][&question.id].clone()))
+        .collect();
+
+    json!({ "model": body["model"], "input": body["state"], "questions": renamed })
+}
+
+/// Give each `q{index}` answer its question's own ID; unknown IDs stay as sent,
+/// so validation rejects them.
+fn named_back(answers: Vec<Answer>, questions: &[Question]) -> Vec<Answer> {
+    answers
+        .into_iter()
+        .map(|mut answer| {
+            let original = answer
+                .id
+                .strip_prefix('q')
+                .and_then(|index| index.parse::<usize>().ok())
+                .and_then(|index| questions.get(index));
+            if let Some(question) = original {
+                answer.id.clone_from(&question.id);
+            }
+            answer
+        })
+        .collect()
+}
+
+/// The `/v1/systemone` request: the model, the state and the typed questions.
 fn request_body(model: &str, state: &str, questions: &[Question]) -> Value {
     let questions: Map<String, Value> = questions
         .iter()
@@ -266,6 +339,11 @@ struct WireAnswer {
     confidence: Option<f32>,
 }
 
+/// Read a `{"answers": {...}}` reply. GLiDE's Score answers are its
+/// `expected_level`.
+///
+/// # Errors
+/// A reply that does not decode, or an answer missing its typed value.
 fn parse_answers(name: &str, bytes: &[u8], glide: bool) -> Result<Vec<Answer>, SystemOneError> {
     let response: Response = serde_json::from_slice(bytes)
         .map_err(|error| SystemOneError(format!("decode {name} response: {error}")))?;
@@ -297,4 +375,60 @@ fn parse_answers(name: &str, bytes: &[u8], glide: bool) -> Result<Vec<Answer>, S
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chauffeur_core::Facts;
+
+    fn question(id: &str) -> Question {
+        Question {
+            id: id.into(),
+            instructions: "Needed?".into(),
+            kind: QuestionKind::Noul,
+            facts: Facts::new(),
+            second_opinion: Default::default(),
+        }
+    }
+
+    #[test]
+    fn gemini_gets_input_and_plain_question_ids_and_answers_are_named_back() {
+        let questions = [question("skill-exposure/twitter-cli"), question("rules/x")];
+        let body = gemini_body(
+            &request_body("gemini-decision-2", "state", &questions),
+            &questions,
+        );
+
+        assert_eq!(body["input"], "state");
+        assert!(body.get("state").is_none());
+        assert_eq!(body["model"], "gemini-decision-2");
+        assert_eq!(body["questions"]["q0"]["type"], "noul");
+        assert_eq!(body["questions"].as_object().unwrap().len(), 2);
+
+        let reply = br#"{"answers":{"q1":{"type":"noul","noul":0.1},"q0":{"type":"noul","noul":0.9,"confidence":0.9}},"usage":{"total_tokens":10}}"#;
+        let answers = named_back(parse_answers("gemini", reply, false).unwrap(), &questions);
+        let mut ids: Vec<_> = answers.iter().map(|answer| answer.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["rules/x", "skill-exposure/twitter-cli"]);
+        assert!(validate_answers(&questions, &answers).is_ok());
+
+        let stray = named_back(
+            parse_answers(
+                "gemini",
+                br#"{"answers":{"q7":{"type":"noul","noul":0.9}}}"#,
+                false,
+            )
+            .unwrap(),
+            &questions,
+        );
+        assert_eq!(stray[0].id, "q7");
+    }
+
+    #[test]
+    fn google_statuses_are_named_and_nothing_else_is_echoed() {
+        let body = br#"{"error":{"code":429,"message":"quota for user text","status":"RESOURCE_EXHAUSTED"}}"#;
+        assert_eq!(error_type(body), ": RESOURCE_EXHAUSTED");
+        assert_eq!(error_type(br#"{"error":{"status":"the judged text"}}"#), "");
+    }
 }

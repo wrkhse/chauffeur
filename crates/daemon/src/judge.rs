@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chauffeur_core::{Answer, Question, SystemOne, SystemOneError, validate_answers};
+use chauffeur_judge_gemini::{GeminiClient, GeminiConfig};
 use chauffeur_judge_glide::{GlideClient, GlideConfig};
 use chauffeur_judge_jev::{JevClient, JevConfig};
 use chauffeur_judge_subq::{SubqClient, SubqConfig};
@@ -12,6 +13,8 @@ use crate::escalation::{Escalate, Review};
 use crate::scheduler::SystemTwoFactory;
 
 const RETRY_AFTER: Duration = Duration::from_secs(60);
+/// The judge used unless `CHAUFFEUR_JUDGE` names another.
+const DEFAULT_JUDGE: &str = "gemini";
 /// The benchmarked bar: answers under this effective confidence escalate.
 const DEFAULT_ESCALATE_BELOW: f32 = 0.6;
 
@@ -20,6 +23,7 @@ pub type SystemOneFactory = Arc<dyn Fn() -> Result<Box<dyn SystemOne>, String> +
 
 #[derive(Clone)]
 enum Provider {
+    Gemini(GeminiConfig),
     Jev(JevConfig),
     Subq(SubqConfig),
     Glide(GlideConfig),
@@ -29,6 +33,7 @@ enum Provider {
 impl Provider {
     fn build(&self) -> Result<Box<dyn SystemOne>, String> {
         match self {
+            Self::Gemini(config) => Ok(Box::new(GeminiClient::new(config.clone())?)),
             Self::Jev(config) => Ok(Box::new(JevClient::new(config.clone())?)),
             Self::Subq(config) => Ok(Box::new(SubqClient::new(config.clone())?)),
             Self::Glide(config) => Ok(Box::new(GlideClient::new(config.clone())?)),
@@ -83,18 +88,12 @@ impl JudgeConfig {
     /// to another service.
     pub fn from_env() -> Result<Self, String> {
         let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-        let (jev, subq, glide) = (
-            JevConfig::from_env(),
-            SubqConfig::from_env(),
-            GlideConfig::from_env(),
-        );
-        let primary = var("CHAUFFEUR_JUDGE").unwrap_or_else(|| "jev".into());
-        let config = Self::select_with_glide(
+        let providers = Providers::from_env();
+        let primary = var("CHAUFFEUR_JUDGE").unwrap_or_else(|| DEFAULT_JUDGE.into());
+        let config = Self::select(
             &primary,
             var("CHAUFFEUR_JUDGE_FALLBACK").as_deref(),
-            jev.clone(),
-            subq.clone(),
-            glide.clone(),
+            &providers,
         )?;
         let Some(to) = var("CHAUFFEUR_JUDGE_ESCALATE").filter(|name| name != "none") else {
             return Ok(config);
@@ -105,7 +104,7 @@ impl JudgeConfig {
             &to,
             var("CHAUFFEUR_JUDGE_ESCALATE_BELOW").as_deref(),
             var("CHAUFFEUR_JUDGE_REVIEW"),
-            &|name| provider(name, jev.as_ref(), subq.as_ref(), glide.as_ref()),
+            &|name| providers.get(name),
         )
     }
 
@@ -151,22 +150,10 @@ impl JudgeConfig {
         self
     }
 
-    #[cfg(test)]
     fn select(
         primary: &str,
         fallback: Option<&str>,
-        jev: Option<JevConfig>,
-        subq: Option<SubqConfig>,
-    ) -> Result<Self, String> {
-        Self::select_with_glide(primary, fallback, jev, subq, None)
-    }
-
-    fn select_with_glide(
-        primary: &str,
-        fallback: Option<&str>,
-        jev: Option<JevConfig>,
-        subq: Option<SubqConfig>,
-        glide: Option<GlideConfig>,
+        providers: &Providers,
     ) -> Result<Self, String> {
         let fallback = fallback.filter(|name| !name.is_empty() && *name != "none");
 
@@ -174,7 +161,7 @@ impl JudgeConfig {
             return Err("CHAUFFEUR_JUDGE_FALLBACK must differ from CHAUFFEUR_JUDGE".into());
         }
 
-        let provider = |name: &str| provider(name, jev.as_ref(), subq.as_ref(), glide.as_ref());
+        let provider = |name: &str| providers.get(name);
 
         Ok(Self {
             primary: provider(primary)?,
@@ -260,28 +247,60 @@ impl Judge {
     }
 }
 
-fn provider(
-    name: &str,
-    jev: Option<&JevConfig>,
-    subq: Option<&SubqConfig>,
-    glide: Option<&GlideConfig>,
-) -> Result<Provider, String> {
-    match name {
-        "jev" => jev
-            .cloned()
-            .map(Provider::Jev)
-            .ok_or_else(|| "TYPESAFE_API_KEY is required for the selected Jev judge".into()),
-        "subq" => subq
-            .cloned()
-            .map(Provider::Subq)
-            .ok_or_else(|| "SUBQ_API_KEY is required for the selected SubQ judge".into()),
-        "glide" => glide
-            .cloned()
-            .map(Provider::Glide)
-            .ok_or_else(|| "FASTINO_API_KEY is required for the selected GLiDE judge".into()),
-        _ => Err(format!(
-            "unknown judge {name:?}; expected jev, subq or glide"
-        )),
+/// Each judge's settings, where its credentials are found. Having them
+/// selects nothing.
+#[derive(Default)]
+struct Providers {
+    gemini: Option<GeminiConfig>,
+    jev: Option<JevConfig>,
+    subq: Option<SubqConfig>,
+    glide: Option<GlideConfig>,
+}
+
+impl Providers {
+    fn from_env() -> Self {
+        Self {
+            gemini: GeminiConfig::from_env(),
+            jev: JevConfig::from_env(),
+            subq: SubqConfig::from_env(),
+            glide: GlideConfig::from_env(),
+        }
+    }
+
+    fn get(&self, name: &str) -> Result<Provider, String> {
+        fn need<T: Clone>(
+            config: Option<&T>,
+            build: fn(T) -> Provider,
+            missing: &str,
+        ) -> Result<Provider, String> {
+            config.cloned().map(build).ok_or_else(|| missing.into())
+        }
+
+        match name {
+            "gemini" => need(
+                self.gemini.as_ref(),
+                Provider::Gemini,
+                "GEMINI_API_KEY is required for the Gemini judge (the default; CHAUFFEUR_JUDGE picks another)",
+            ),
+            "jev" => need(
+                self.jev.as_ref(),
+                Provider::Jev,
+                "TYPESAFE_API_KEY is required for the selected Jev judge",
+            ),
+            "subq" => need(
+                self.subq.as_ref(),
+                Provider::Subq,
+                "SUBQ_API_KEY is required for the selected SubQ judge",
+            ),
+            "glide" => need(
+                self.glide.as_ref(),
+                Provider::Glide,
+                "FASTINO_API_KEY is required for the selected GLiDE judge",
+            ),
+            _ => Err(format!(
+                "unknown judge {name:?}; expected gemini, jev, subq or glide"
+            )),
+        }
     }
 }
 
@@ -499,14 +518,14 @@ mod tests {
             timeout: Duration::from_secs(3),
             record: None,
         };
-        assert!(JudgeConfig::select_with_glide("glide", None, None, None, None).is_err());
-        assert!(
-            JudgeConfig::select_with_glide("glide", None, None, None, Some(glide.clone())).is_ok()
-        );
-        assert!(
-            JudgeConfig::select_with_glide("glide", Some("glide"), None, None, Some(glide))
-                .is_err()
-        );
+        let none = Providers::default();
+        let with = Providers {
+            glide: Some(glide),
+            ..Providers::default()
+        };
+        assert!(JudgeConfig::select("glide", None, &none).is_err());
+        assert!(JudgeConfig::select("glide", None, &with).is_ok());
+        assert!(JudgeConfig::select("glide", Some("glide"), &with).is_err());
     }
 
     #[test]
@@ -519,8 +538,12 @@ mod tests {
             record: None,
         };
         let base = || JudgeConfig::custom(Arc::new(|| Err("not built".into())));
-        let with_key = |name: &str| provider(name, None, None, Some(&glide));
-        let without_key = |name: &str| provider(name, None, None, None);
+        let keyed = Providers {
+            glide: Some(glide),
+            ..Providers::default()
+        };
+        let with_key = |name: &str| keyed.get(name);
+        let without_key = |name: &str| Providers::default().get(name);
 
         let config = base()
             .escalating(
@@ -577,19 +600,37 @@ mod tests {
             timeout: Duration::from_secs(3),
             record: None,
         };
-        assert!(JudgeConfig::select("jev", None, Some(jev.clone()), None).is_ok());
-        assert!(JudgeConfig::select("subq", None, None, Some(subq.clone())).is_ok());
-        assert!(JudgeConfig::select("jev", Some("subq"), Some(jev.clone()), None).is_err());
-        assert!(JudgeConfig::select("subq", Some("jev"), None, Some(subq.clone())).is_err());
-        assert!(
-            JudgeConfig::select("jev", Some("subq"), Some(jev.clone()), Some(subq.clone())).is_ok()
-        );
-        assert!(
-            JudgeConfig::select("subq", Some("jev"), Some(jev.clone()), Some(subq.clone())).is_ok()
-        );
-        assert!(JudgeConfig::select("jev", Some("jev"), Some(jev.clone()), None).is_err());
-        assert!(JudgeConfig::select("typo", None, Some(jev.clone()), Some(subq.clone())).is_err());
-        assert!(JudgeConfig::select("jev", Some("typo"), Some(jev.clone()), Some(subq)).is_err());
-        assert!(JudgeConfig::select("jev", Some("none"), Some(jev), None).is_ok());
+        let gemini = GeminiConfig {
+            base_url: "http://localhost".into(),
+            api_key: "test".into(),
+            model: "gemini-decision-2".into(),
+            timeout: Duration::from_secs(3),
+            record: None,
+        };
+        let with = |with_jev: bool, with_subq: bool| Providers {
+            jev: with_jev.then(|| jev.clone()),
+            subq: with_subq.then(|| subq.clone()),
+            ..Providers::default()
+        };
+        let select = JudgeConfig::select;
+        assert!(select("jev", None, &with(true, false)).is_ok());
+        assert!(select("subq", None, &with(false, true)).is_ok());
+        assert!(select("jev", Some("subq"), &with(true, false)).is_err());
+        assert!(select("subq", Some("jev"), &with(false, true)).is_err());
+        assert!(select("jev", Some("subq"), &with(true, true)).is_ok());
+        assert!(select("subq", Some("jev"), &with(true, true)).is_ok());
+        assert!(select("jev", Some("jev"), &with(true, false)).is_err());
+        assert!(select("typo", None, &with(true, true)).is_err());
+        assert!(select("jev", Some("typo"), &with(true, true)).is_err());
+        assert!(select("jev", Some("none"), &with(true, false)).is_ok());
+
+        // The default judge needs only its own key; Jev's alone no longer starts it.
+        assert!(select(DEFAULT_JUDGE, None, &with(true, true)).is_err());
+        let gemini_only = Providers {
+            gemini: Some(gemini),
+            ..Providers::default()
+        };
+        assert!(select(DEFAULT_JUDGE, None, &gemini_only).is_ok());
+        assert!(select("laya", None, &gemini_only).is_err());
     }
 }

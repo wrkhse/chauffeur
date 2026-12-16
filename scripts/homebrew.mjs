@@ -90,7 +90,7 @@ ${block("linux")}
       Load the plugin in OpenCode, then restart it:
         chauffeur setup opencode
 
-      The plugin starts the daemon with TYPESAFE_API_KEY from OpenCode's
+      The plugin starts the daemon with GEMINI_API_KEY from OpenCode's
       environment. To run it at login instead, put the key in
       ~/.homebrew/services/chauffeur.env and start the service:
         chauffeur setup opencode --service

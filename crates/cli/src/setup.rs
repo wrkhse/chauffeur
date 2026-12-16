@@ -41,7 +41,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         },
         opencode: opencode_dir(&home),
         service: flag("--service").then(|| service_env(&home)),
-        key: std::env::var("TYPESAFE_API_KEY")
+        key: std::env::var("GEMINI_API_KEY")
             .ok()
             .filter(|key| !key.is_empty()),
         force: flag("--force"),
@@ -100,7 +100,7 @@ fn setup(options: &Options) -> Result<Vec<String>, String> {
             .as_deref()
             .is_some_and(|key| key.contains(['\r', '\n']))
     {
-        return Err("TYPESAFE_API_KEY must fit on one line".into());
+        return Err("GEMINI_API_KEY must fit on one line".into());
     }
 
     let link = options.opencode.join("plugins/chauffeur.js");
@@ -171,8 +171,8 @@ fn service(env: &Path, key: Option<&str>, dry_run: bool) -> Result<Vec<String>, 
         done.push(format!("{shown} exists; kept it"));
     } else {
         let line = key.map_or_else(
-            || "# TYPESAFE_API_KEY=your key\n".to_string(),
-            |key| format!("TYPESAFE_API_KEY={key}\n"),
+            || "# GEMINI_API_KEY=your key\n".to_string(),
+            |key| format!("GEMINI_API_KEY={key}\n"),
         );
 
         if !dry_run {
@@ -194,8 +194,8 @@ fn service(env: &Path, key: Option<&str>, dry_run: bool) -> Result<Vec<String>, 
         let wrote = if dry_run { "would write" } else { "wrote" };
 
         done.push(match key {
-            Some(_) => format!("{wrote} {shown} with TYPESAFE_API_KEY from this shell"),
-            None => format!("{wrote} {shown}; add TYPESAFE_API_KEY to it"),
+            Some(_) => format!("{wrote} {shown} with GEMINI_API_KEY from this shell"),
+            None => format!("{wrote} {shown}; add GEMINI_API_KEY to it"),
         });
     }
 
@@ -409,7 +409,7 @@ mod tests {
         let env = root.join("services/chauffeur.env");
         let options = Options {
             service: Some(env.clone()),
-            key: Some("tsk-test".into()),
+            key: Some("gk-test".into()),
             ..self::options(&root)
         };
         let mode = || std::fs::metadata(&env).unwrap().permissions().mode() & 0o777;
@@ -417,15 +417,11 @@ mod tests {
         setup(&options).unwrap();
         assert_eq!(
             std::fs::read_to_string(&env).unwrap(),
-            "TYPESAFE_API_KEY=tsk-test\n"
+            "GEMINI_API_KEY=gk-test\n"
         );
         assert_eq!(mode(), 0o600);
 
-        std::fs::write(
-            &env,
-            "TYPESAFE_API_KEY=mine\nCHAUFFEUR_IDLE_STEERING=true\n",
-        )
-        .unwrap();
+        std::fs::write(&env, "GEMINI_API_KEY=mine\nCHAUFFEUR_IDLE_STEERING=true\n").unwrap();
         std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o644)).unwrap();
         setup(&options).unwrap();
         assert!(std::fs::read_to_string(&env).unwrap().contains("=mine"));
@@ -445,11 +441,10 @@ mod tests {
         assert!(
             std::fs::read_to_string(&env)
                 .unwrap()
-                .starts_with("# TYPESAFE_API_KEY=")
+                .starts_with("# GEMINI_API_KEY=")
         );
         assert!(
-            done.iter()
-                .any(|line| line.contains("add TYPESAFE_API_KEY")),
+            done.iter().any(|line| line.contains("add GEMINI_API_KEY")),
             "{done:?}"
         );
     }

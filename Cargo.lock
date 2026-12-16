@@ -254,6 +254,7 @@ dependencies = [
  "chauffeur-capability-tool-exposure",
  "chauffeur-core",
  "chauffeur-judge-facts",
+ "chauffeur-judge-gemini",
  "chauffeur-judge-glide",
  "chauffeur-judge-jev",
  "chauffeur-judge-subq",
@@ -275,6 +276,14 @@ dependencies = [
  "chauffeur-core",
  "chauffeur-script",
  "serde_json",
+]
+
+[[package]]
+name = "chauffeur-judge-gemini"
+version = "0.1.0"
+dependencies = [
+ "chauffeur-core",
+ "chauffeur-judge-http",
 ]
 
 [[package]]

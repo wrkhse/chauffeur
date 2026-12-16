@@ -66,7 +66,7 @@ fn health_reports_the_version_and_shutdown_stops_the_daemon() {
         Command::new(env!("CARGO_BIN_EXE_chauffeur"))
             .args(["daemon", "--port", &port.to_string()])
             // Never called: the test sends no signal.
-            .env("TYPESAFE_API_KEY", "test")
+            .env("GEMINI_API_KEY", "test")
             .env("CHAUFFEUR_STATE_DIR", dir.join("state"))
             .env("CHAUFFEUR_CONFIG_DIR", dir.join("config"))
             .env("CHAUFFEUR_SKILLS_DIR", skills)

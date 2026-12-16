@@ -6,7 +6,7 @@ import shlex
 from collections.abc import Mapping
 
 # The judges' credentials, read from Harbor's own environment.
-JUDGE_ENV = ("TYPESAFE_", "SUBQ_", "FASTINO_")
+JUDGE_ENV = ("GEMINI_", "TYPESAFE_", "SUBQ_", "FASTINO_")
 # The Chauffeur settings a variant may turn: each picks a judge, a ranking or a
 # switch. Paths, URLs, the daemon token and sourcefed are the trial's own.
 SETTINGS = tuple(

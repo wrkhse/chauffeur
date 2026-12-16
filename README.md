@@ -216,10 +216,10 @@ You need:
 - Rust
 - Node.js
 - OpenCode 2
-- an API key for your chosen judge: TypeSafe (default) or SubQ
+- an API key for your chosen judge: Google Gemini (default), TypeSafe or SubQ
 
 ```sh
-export TYPESAFE_API_KEY=...          # required for the default Jev judge
+export GEMINI_API_KEY=...            # required for the default Gemini Decision judge
 export CHAUFFEUR_IDLE_STEERING=true  # lets rulebooks continue the agent between turns
 
 git clone https://github.com/StevenJPx2/chauffeur && cd chauffeur
@@ -236,7 +236,10 @@ none is running.
 
 ### Choose a judge
 
-Jev stays the default. To use [SubQ Snap](https://docs.subq.ai/endpoints/decisions-api/)
+Google's Gemini Decision 2 is the default; it reads `GEMINI_API_KEY`. On 94
+labelled questions it was right 94% of the time (Jev, the earlier default: 84%),
+at a median of about 150 ms. Jev stays available as `CHAUFFEUR_JUDGE=jev` with
+`TYPESAFE_API_KEY`. To use [SubQ Snap](https://docs.subq.ai/endpoints/decisions-api/)
 as a fallback, with both API keys in the daemon's environment:
 
 ```sh
@@ -284,7 +287,7 @@ chauffeur audit --follow --brief  # new decisions as they happen, one short line
 
 | Variable                  | Default                                                                                                                                                                          |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `TYPESAFE_API_KEY`        | required                                                                                                                                                                         |
+| `GEMINI_API_KEY`          | required                                                                                                                                                                         |
 | `CHAUFFEUR_IDLE_STEERING` | `false`; `true` lets turn-end rules and rulebooks resume the agent                                                                                                               |
 | `CHAUFFEUR_CONFIG_DIR`    | `~/.config/chauffeur`; per-capability overrides as JSON, and your own `rules/`                                                                                                   |
 | `CHAUFFEUR_SKILLS_DIR`    | `~/.config/chauffeur/skills` (a link to `skills/`)                                                                                                                               |

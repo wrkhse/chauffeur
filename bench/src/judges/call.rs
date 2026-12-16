@@ -1,4 +1,5 @@
-//! One decision-model endpoint speaking the `/v1/systemone` wire format.
+//! One decision-model endpoint speaking the `/v1/systemone` wire format, or
+//! Google's Decisions API.
 
 use std::time::Duration;
 
@@ -7,6 +8,18 @@ use serde_json::{Map, Value};
 
 // Generous: a local model loads on its first call, and hosted ones queue.
 const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How a judge is asked: the same questions and answers, a different envelope.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Dialect {
+    /// `POST {model, state, questions}` with a bearer token.
+    #[default]
+    Systemone,
+    /// Google's Decisions API: `POST {model, input, questions}` with an
+    /// `x-goog-api-key` header; question IDs must be plain, so they are renamed.
+    Gemini,
+}
 
 /// A judge as listed in `judges.json`.
 #[derive(Clone, Debug, Deserialize)]
@@ -25,9 +38,12 @@ pub struct Judge {
     /// answers back: Workers AI rejects Chauffeur's `capability/name` IDs.
     #[serde(default)]
     pub safe_ids: bool,
+    #[serde(default)]
+    pub dialect: Dialect,
 }
 
 pub struct Caller {
+    dialect: Dialect,
     http: reqwest::blocking::Client,
     url: String,
     key: Option<String>,
@@ -51,12 +67,13 @@ impl Caller {
             .map_err(|error| format!("{}: build HTTP client: {error}", judge.name))?;
 
         Ok(Self {
+            dialect: judge.dialect,
             http,
             url: expand(&judge.url, &judge.name)?,
             key,
             model: judge.model.clone(),
             unwrap: judge.unwrap.clone(),
-            safe_ids: judge.safe_ids,
+            safe_ids: judge.safe_ids || judge.dialect == Dialect::Gemini,
         })
     }
 
@@ -73,19 +90,17 @@ impl Caller {
             Vec::new()
         };
 
-        let mut post = self.http.post(&self.url).json(&body);
-        if let Some(key) = &self.key {
-            post = post.bearer_auth(key);
-        }
-        let response = post.send().map_err(|error| format!("request: {error}"))?;
-        let status = response.status();
-        let reply: Value = response
-            .json()
-            .map_err(|error| format!("HTTP {status}: decode reply: {error}"))?;
-
-        if !status.is_success() {
-            return Err(format!("HTTP {status}: {}", clip(&reply.to_string())));
-        }
+        let reply = match self.dialect {
+            Dialect::Gemini => {
+                let input = body
+                    .as_object_mut()
+                    .and_then(|body| body.remove("state"))
+                    .unwrap_or(Value::Null);
+                body["input"] = input;
+                self.post(&body)?
+            }
+            Dialect::Systemone => self.post(&body)?,
+        };
         let reply = match &self.unwrap {
             Some(field) => &reply[field.as_str()],
             None => &reply,
@@ -103,6 +118,26 @@ impl Caller {
         }
 
         Ok(answers)
+    }
+
+    fn post(&self, body: &Value) -> Result<Value, String> {
+        let mut post = self.http.post(&self.url).json(body);
+        if let Some(key) = &self.key {
+            post = match self.dialect {
+                Dialect::Gemini => post.header("x-goog-api-key", key),
+                Dialect::Systemone => post.bearer_auth(key),
+            };
+        }
+        let response = post.send().map_err(|error| format!("request: {error}"))?;
+        let status = response.status();
+        let reply: Value = response
+            .json()
+            .map_err(|error| format!("HTTP {status}: decode reply: {error}"))?;
+
+        if !status.is_success() {
+            return Err(format!("HTTP {status}: {}", clip(&reply.to_string())));
+        }
+        Ok(reply)
     }
 }
 

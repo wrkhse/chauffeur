@@ -6,7 +6,7 @@ reasonings and returns a ruling for each. Three kinds ship:
 
 | Judge        | What it is                                     | Answers                                        |
 | ------------ | ---------------------------------------------- | ---------------------------------------------- |
-| `system_one` | a fast hosted classifier: Jev or SubQ          | typed questions (yes/no, choice, score)        |
+| `system_one` | a fast hosted classifier: Gemini, Jev or SubQ  | typed questions (yes/no, choice, score)        |
 | `system_two` | a general-purpose LLM that reasons             | reasonings over evidence, to a schema          |
 | `facts`      | JavaScript rules, no model                     | yes/no questions, from the facts they carry    |
 
@@ -62,14 +62,18 @@ else `renewal.cache_seconds` for its provider.
 
 ## System One providers
 
-Chauffeur supports three System One providers:
+Chauffeur supports four System One providers:
 
-- **Jev**, from TypeSafe, the default (`jev-latest`).
+- **Gemini Decision**, from Google, the default (`gemini-decision-2`).
+- **Jev**, from TypeSafe, optional (`jev-latest`).
 - **SubQ Snap**, optional (`subq-snap-preview`).
 - **Fastino GLiDE**, optional (`fastino/GLiDE`).
 
-All receive the same locally redacted state and typed questions. They share
-the `/v1/systemone` transport and answer validation; capability thresholds and
+All receive the same locally redacted state and typed questions. Jev, SubQ and
+GLiDE share the `/v1/systemone` transport; Gemini asks the same questions through
+Google's Decisions API (`POST /v1beta/decisions`, the state as `input`, an
+`x-goog-api-key` header, each question ID sent as `q0`, `q1`, … and named back).
+All share answer validation; capability thresholds and
 failure postures do not change when the provider changes.
 
 ## Selection
@@ -77,7 +81,15 @@ failure postures do not change when the provider changes.
 Set these in the environment that starts the daemon, then restart it. Exporting
 variables in a terminal does not change an already running daemon.
 
-Jev only, the default:
+Gemini only, the default:
+
+```sh
+export GEMINI_API_KEY=...
+export CHAUFFEUR_JUDGE=gemini
+export CHAUFFEUR_JUDGE_FALLBACK=none
+```
+
+Jev only:
 
 ```sh
 export TYPESAFE_API_KEY=...
@@ -116,6 +128,8 @@ remain final. Merely setting `FASTINO_API_KEY` changes nothing.
 
 Provider-specific overrides:
 
+- `GEMINI_BASE_URL`, default `https://generativelanguage.googleapis.com`.
+- `GEMINI_DEFAULT_MODEL`, default `gemini-decision-2`.
 - `TYPESAFE_BASE_URL`, default `https://api.typesafe.ai`.
 - `TYPESAFE_DEFAULT_MODEL`, default `jev-latest`.
 - `SUBQ_BASE_URL`, default `https://api.subq.ai`.
