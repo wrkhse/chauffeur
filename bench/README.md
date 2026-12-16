@@ -97,9 +97,11 @@ A variant's `env` goes on Harbor's command line, so it may hold only the names i
 `harbor_run::VARIANT_ENV`: `CHAUFFEUR_HOST_SKILLS`, the judge, ranking,
 embeddings and idle-steering settings, `RUST_LOG` and `RUST_BACKTRACE`. None is
 a secret; any other name stops the run before it starts.
-A free model (SubQ Savant) reports no cost: give `--price-in 0 --price-out 0` to
-declare it free, else its trials' cost is unknown and the run stops after the
-first job.
+A free model (SubQ Savant) reports no cost: give
+`--price-in 0 --price-out 0 --price-cache 0` to declare every token price free.
+Trials with no usage then do not stop the run, but a missing trial or invalid
+reported cost still does. A pilot with unknown usage still cannot provide a cost
+estimate.
 
 ```sh
 # A pilot: one trial runs without an estimate; past its cap, the report says so
@@ -112,8 +114,8 @@ cargo run -q -p chauffeur-bench -- harbor-run --dry-run --variants base,full \
   --trials 3 --model opencode-go/subq-savant-1.4-free --estimate-from harbor-pilot
 
 # The run: --max-usd and, beyond one trial, --estimate-from are required. It
-# stops before a job that would pass the cap, and after a job with a trial
-# whose cost is unknown (no cost or tokens reported, or a price missing).
+# stops before a job that would pass the cap, and after a missing trial or a
+# trial with unknown cost, except unknown usage at explicitly all-zero prices.
 # Prices (dollars per million tokens) cost trials that reported tokens only.
 cargo run -q -p chauffeur-bench -- harbor-run --variants base,full --trials 3 \
   --model opencode-go/subq-savant-1.4-free --tarball harbor/dist/chauffeur-0.1.0-linux-arm64.tar.gz \

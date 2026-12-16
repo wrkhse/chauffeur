@@ -321,6 +321,112 @@ fn capped_run(name: &str, estimate_cost: f64, cap: f64, agent: &str) -> Plan {
 
 static HARBOR: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+fn resumed_unknown_run(name: &str, prices: Prices, agent: &str, missing: bool) -> Plan {
+    let dir = scratch(name);
+    let pilot = dir.join("pilot");
+    write_job(&pilot, "p", &[("fix-failing-test", 1.0, 0.01)]);
+    let out = dir.join("out");
+    for round in 0..2 {
+        let job = out.join(format!("jobs/base-r{round}"));
+        let trial = job.join("fix-failing-test__1");
+        std::fs::create_dir_all(&trial).unwrap();
+        std::fs::write(job.join("result.json"), r#"{"finished_at":"done"}"#).unwrap();
+        std::fs::write(
+            trial.join("result.json"),
+            format!(r#"{{"task_name":"chauffeur-bench/fix-failing-test","verifier_result":null,"exception_info":{{"exception_type":"AgentTimeoutError"}},"agent_result":{agent}}}"#),
+        )
+        .unwrap();
+    }
+    let mut tasks = vec!["fix-failing-test".into()];
+    if missing {
+        tasks.push("answer-from-repo".into());
+    }
+    let options = harbor_run::Options {
+        tasks: Some(tasks),
+        variants: Some(vec!["base".into()]),
+        trials: 2,
+        model: "m".into(),
+        parallel: 1,
+        out: out.clone(),
+        harbor: "must-not-run".into(),
+        tarball: None,
+        max_usd: Some(1.0),
+        dry_run: false,
+        estimate_from: Some(pilot),
+        prices,
+    };
+    harbor_run::run(Path::new(env!("CARGO_MANIFEST_DIR")), &options).unwrap();
+    let plan =
+        serde_json::from_str(&std::fs::read_to_string(out.join("plan.json")).unwrap()).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    plan
+}
+
+fn free_prices() -> Prices {
+    Prices {
+        input: Some(0.0),
+        output: Some(0.0),
+        cache: Some(0.0),
+    }
+}
+
+#[test]
+fn free_timed_out_trials_without_usage_do_not_stop_a_resumed_run() {
+    let plan = resumed_unknown_run("free-timeout", free_prices(), "null", false);
+    assert_eq!(plan.jobs.len(), 2, "{plan:?}");
+    assert_eq!(plan.stopped, None);
+}
+
+#[test]
+fn free_model_still_stops_for_a_missing_trial() {
+    let plan = resumed_unknown_run("free-missing", free_prices(), "null", true);
+    assert_eq!(plan.jobs.len(), 1, "{plan:?}");
+    assert!(
+        plan.stopped
+            .unwrap()
+            .contains("no cost for answer-from-repo")
+    );
+}
+
+#[test]
+fn paid_and_partially_priced_models_stop_for_unknown_usage() {
+    for (name, prices) in [
+        (
+            "paid-timeout",
+            Prices {
+                input: Some(1.0),
+                ..free_prices()
+            },
+        ),
+        (
+            "partial-timeout",
+            Prices {
+                cache: None,
+                ..free_prices()
+            },
+        ),
+    ] {
+        let plan = resumed_unknown_run(name, prices, "null", false);
+        assert_eq!(plan.jobs.len(), 1, "{plan:?}");
+        assert!(
+            plan.stopped
+                .unwrap()
+                .contains("no cost for fix-failing-test")
+        );
+    }
+}
+
+#[test]
+fn free_model_still_stops_for_invalid_reported_cost() {
+    let plan = resumed_unknown_run("free-invalid", free_prices(), r#"{"cost_usd":-1.0}"#, false);
+    assert_eq!(plan.jobs.len(), 1, "{plan:?}");
+    assert!(
+        plan.stopped
+            .unwrap()
+            .contains("no cost for fix-failing-test")
+    );
+}
+
 #[test]
 fn the_cap_stops_before_a_job_that_would_pass_it() {
     let plan = capped_run("harbor-cap", 0.3, 1.0, r#"{"cost_usd":0.3}"#);
