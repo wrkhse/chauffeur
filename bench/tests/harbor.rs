@@ -114,16 +114,27 @@ fn a_job_folder_reads_as_trials() {
             "c__3",
             r#"{"task_name":"chauffeur-bench/c","verifier_result":{"rewards":{"reward":1.0}},"exception_info":null}"#,
         ),
+        (
+            "d__4",
+            r#"{"task_name":"chauffeur-bench/d","verifier_result":{"rewards":{"reward":1.0}},"exception_info":null}"#,
+        ),
     ] {
         std::fs::create_dir_all(job.join(trial)).unwrap();
         std::fs::write(job.join(trial).join("result.json"), body).unwrap();
     }
-    // c ran Chauffeur but left no audit log: not scored.
-    std::fs::write(
-        job.join("c__3/config.json"),
-        r#"{"agent":{"kwargs":{"tarball":"/dist/chauffeur.tar.gz"}}}"#,
-    )
-    .unwrap();
+    // a and b are plain OpenCode; c ran Chauffeur but left no audit log, and
+    // d's config cannot be parsed, so neither c nor d is scored.
+    for (trial, config) in [
+        ("a__1", r#"{"agent":{"kwargs":{}}}"#),
+        ("b__2", r#"{"agent":{"kwargs":{}}}"#),
+        (
+            "c__3",
+            r#"{"agent":{"kwargs":{"tarball":"/dist/chauffeur.tar.gz"}}}"#,
+        ),
+        ("d__4", "{not json"),
+    ] {
+        std::fs::write(job.join(trial).join("config.json"), config).unwrap();
+    }
 
     let trials = harbor::read_job(&job).unwrap();
 
@@ -136,5 +147,6 @@ fn a_job_folder_reads_as_trials() {
     assert_eq!(trials[1].agent_seconds, None);
     assert!(!trials[0].judge_failed() && trials[0].chauffeur.is_none());
     assert!(trials[2].judge_failed());
+    assert!(trials[3].judge_failed());
     let _ = std::fs::remove_dir_all(&job);
 }

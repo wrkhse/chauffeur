@@ -97,8 +97,7 @@ fn the_label_the_person_sees_names_the_offered_skills() {
         })
         .unwrap();
 
-    assert!(label.starts_with("skill suggestions: github, "), "{label}");
-    assert_eq!(label.matches(", ").count(), 2, "{label}");
+    assert_eq!(label, "skill suggestions: github, jira-cli, vitest");
 }
 
 #[test]
