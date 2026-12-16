@@ -284,15 +284,23 @@ pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
             .find(|v| v.id == job.variant)
             .ok_or("unknown variant")?;
         let extras = extras(root, variant, options);
-        let ran = harbor::run_job(
-            &options.harbor,
-            &dir.join("tasks"),
-            AGENT,
-            &dir.join("jobs"),
-            &job.name,
-            options.parallel,
-            &extras,
-        );
+        // A job an earlier run finished is read, not run again, so a stopped
+        // run picks up where it left off.
+        let folder = dir.join("jobs").join(&job.name);
+        let ran = if harbor::finished(&folder) {
+            eprintln!("chauffeur-bench: {} already finished", job.name);
+            harbor::read_job(&folder)
+        } else {
+            harbor::run_job(
+                &options.harbor,
+                &dir.join("tasks"),
+                AGENT,
+                &dir.join("jobs"),
+                &job.name,
+                options.parallel,
+                &extras,
+            )
+        };
         let name = job.name.clone();
         plan.jobs.push(job);
         // A failed job may still have spent: it stays in the plan, and the run
