@@ -3,3 +3,4 @@
 pub mod backstop;
 pub(crate) mod learning;
 pub mod redact;
+pub mod shell;

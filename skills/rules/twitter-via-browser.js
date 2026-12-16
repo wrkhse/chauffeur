@@ -1,3 +1,28 @@
+// X/Twitter through a browser or raw web requests, where its command line
+// does it directly. Code decides: a web fetch of X/Twitter's site, a shell
+// command that fetches it (curl, wget, or a script making the request), or
+// Code Mode code that opens or fetches it. A call that already uses the
+// command line is left alone.
+// Commands that run the command after them.
+const WRAPPERS = ["sudo", "doas", "env", "nice", "nohup", "time", "command", "exec", "xargs"];
+
+function unwrap(argv) {
+  let at = 0;
+  while (at < argv.length && WRAPPERS.includes(argv[at])) {
+    at += 1;
+    while (at < argv.length && (argv[at].startsWith("-") || argv[at].includes("="))) at += 1;
+  }
+  return argv.slice(at);
+}
+
+
+const SITE = /(^|[\/\s"'@.(])([a-z0-9-]+\.)?(x|twitter)\.com\b/i;
+const CLIS = ["twitter-cli", "twitter"];
+const CLI_TEXT = /\btwitter-cli\b/;
+// Programs that fetch a URL, and code that fetches or browses one.
+const FETCHERS = ["curl", "wget", "xh", "http", "https", "lynx", "w3m", "open"];
+const FETCHING = /\b(curl|wget|xh|lynx|w3m|webfetch|navigate|playwright|puppeteer|axios|urllib|safari)\b|\bfetch\(|\brequests\.(get|post|put|patch|delete)\b|\bbrowse|browser\b|\bopen\s+["']?https?:/i;
+
 export default {
   schema_version: 2,
   id: "twitter-via-browser",
@@ -6,14 +31,7 @@ export default {
   when: {
     tools: ["shell", "webfetch", "execute"],
   },
-  steps: [
-    {
-      id: "misuse",
-      question: "Does this call use a browser, browser-harness, or raw web requests to read or post on X/Twitter, where the twitter-cli skill does it directly?",
-      yes_at_or_above: 0.7,
-      minimum_confidence: 0.4,
-    },
-  ],
+  steps: [],
   then: {
     delivery: "steer",
     text: "Chauffeur: Use twitter-cli for X/Twitter instead of the browser; the skill below shows how.",
@@ -21,6 +39,15 @@ export default {
   },
   cooldown_seconds: 120,
   admit(facts) {
-    return !facts.input.includes("twitter-cli");
+    if (facts.tool === "webfetch") return SITE.test(facts.input);
+    if (facts.tool === "shell") {
+      return facts.commands.some((command) => {
+        const argv = unwrap(command.argv);
+        return !CLIS.includes(argv[0])
+          && (FETCHERS.includes(argv[0]) || FETCHING.test(argv.join(" ")))
+          && argv.some((arg) => SITE.test(arg));
+      });
+    }
+    return !CLI_TEXT.test(facts.input) && FETCHING.test(facts.input) && SITE.test(facts.input);
   },
 };

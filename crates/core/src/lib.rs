@@ -19,7 +19,7 @@ pub mod watch;
 pub use contracts::{capability, effect, judge, signal, system_one, system_two};
 pub(crate) use features::learning;
 pub use features::learning::{LearningConfig, LearningTexts};
-pub use features::{backstop, redact};
+pub use features::{backstop, redact, shell};
 pub use state::{situation, trace};
 
 pub use backstop::{Backstop, BackstopConfig, BackstopTexts};

@@ -115,7 +115,10 @@ whose `check(facts)` may block or confirm a request in code after the
 patterns (the daemon runs it in QuickJS; core only holds the hook, so its
 wasm build stays script-free; a failing check asks the user). The config adds by
 default or replaces shipped patterns with `"replace": true`. Shell permission
-requests also ask Jev about irreversible harm; a confident yes denies the call
+requests that could destroy something (a program that deletes or overwrites,
+a destructive git subcommand, a service or database command with a destroying
+word, inline interpreter code; see `may_destroy` in `features/learning.rs`)
+also ask the judge about irreversible harm; a confident yes denies the call
 and adds its command to `$CHAUFFEUR_STATE_DIR/learned-backstop.json` immediately.
 A match denies before any capability or model call, whatever a contract would
 decide. Patterns that name a root match only the root itself, so `rm -rf

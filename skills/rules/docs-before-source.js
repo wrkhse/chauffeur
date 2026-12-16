@@ -25,4 +25,8 @@ export default {
     text: "Chauffeur: Check the library's documentation before its source: a docs tool such as context7 if you have one, the official docs through a web search or fetch, or its changelog for version changes. Read the source when the docs leave the question open.",
   },
   once: true,
+  // Only a call that touches an installed dependency is asked about.
+  admit(facts) {
+    return /node_modules\/|\.cargo\/registry\/|site-packages\/|\/go\/pkg\/mod\/|\.cache\/opencode\/npm\/|(^|[\/\s"])vendor\//.test(facts.input);
+  },
 };

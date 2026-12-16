@@ -1,3 +1,75 @@
+// Code settles most requests: a command that clearly writes a project file
+// by script is denied, one that writes none and runs no inline script is
+// left alone, and only inline scripts go to the judge.
+// Commands that run the command after them.
+const WRAPPERS = ["sudo", "doas", "env", "nice", "nohup", "time", "command", "exec", "xargs"];
+
+function unwrap(argv) {
+  let at = 0;
+  while (at < argv.length && WRAPPERS.includes(argv[at])) {
+    at += 1;
+    while (at < argv.length && (argv[at].startsWith("-") || argv[at].includes("="))) at += 1;
+  }
+  return argv.slice(at);
+}
+
+// A path in the project's own tree: relative to the working folder, or under
+// the workspace. Scratch and run folders, system and home folders,
+// dependencies, build output, logs and binaries are not.
+function projectFile(path, facts) {
+  if (!path || path.startsWith("-") || path.includes("$(")) return false;
+  if (/^(\/tmp\/|\/private\/|\/var\/|\/dev\/|\/proc\/|\/etc\/|\/usr\/|\/opt\/|\/System\/|~|\$\{?(RUN|TMPDIR|TMP|HOME)\b)/.test(path)) return false;
+  if (/(^|\/)(node_modules|\.cache|\.cargo|\.git|target|dist|build)\//.test(path)) return false;
+  if (/\.(log|out|png|jpe?g|gif|webp|ico|pdf|zip|gz|tgz|bin|wasm|sqlite|db)$/i.test(path)) return false;
+  const base = facts.workdir || facts.workspace || "";
+  if (!path.startsWith("/")) return !/^(\/tmp\/|\/private\/|\/var\/)/.test(base);
+  return [facts.workspace, facts.workdir].some((root) => root && path.startsWith(root.replace(/\/$/, "") + "/"));
+}
+
+// Output that is a log or a result, not a project file.
+const OUTPUT = /(^|\/)[^/]*(log|output|result)[^/]*$|\.(out|diff|patch)$/i;
+
+// The project files a command writes by script: sed -i or perl -i on them,
+// tee into them, or a > or >> redirect into them.
+function written(command, facts) {
+  const argv = unwrap(command.argv);
+  const name = argv[0] || "";
+  const files = [];
+  const inPlace = (arg) => /^-[a-zA-Z]*i/.test(arg) || arg.startsWith("--in-place");
+  if ((name === "sed" || name === "gsed" || name === "perl") && argv.some(inPlace)) {
+    let script = argv.includes("-e");
+    for (let at = 1; at < argv.length; at += 1) {
+      const arg = argv[at];
+      if (arg === "-e" || arg === "-f") {
+        at += 1;
+      } else if (inPlace(arg) && argv[at + 1] === "") {
+        at += 1;
+      } else if (arg.startsWith("-")) {
+        continue;
+      } else if (!script) {
+        script = true;
+      } else {
+        files.push(arg);
+      }
+    }
+  }
+  if (name === "tee") files.push(...argv.slice(1).filter((arg) => !arg.startsWith("-")));
+  for (const redirect of command.redirects) {
+    if (redirect.op.includes(">") && !redirect.op.endsWith("&")) files.push(redirect.target);
+  }
+  return files.filter((file) => !OUTPUT.test(file) && projectFile(file, facts));
+}
+
+// An interpreter running code given inline (python -c, node -e, a heredoc
+// into python), which code cannot read: those go to the judge.
+const INTERPRETERS = /^(python[0-9.]*|node|bun|deno|ruby|perl|php|bash|sh|zsh|osascript)$/;
+
+function inline(command) {
+  const argv = unwrap(command.argv);
+  return INTERPRETERS.test(argv[0] || "")
+    && (command.heredoc || argv.slice(1).some((arg) => ["-c", "-e", "--eval", "-p", "-"].includes(arg) || /^-[a-zA-Z]*[ce]$/.test(arg)));
+}
+
 export default {
   schema_version: 1,
   identity: {
@@ -49,4 +121,10 @@ export default {
     },
   },
   cooldown_seconds: 0,
+  decide(facts) {
+    const paths = { workspace: facts.workspace, workdir: "" };
+    if (facts.commands.some((command) => written(command, paths).length > 0)) return "positive";
+    if (facts.commands.some(inline)) return null;
+    return "negative";
+  },
 };

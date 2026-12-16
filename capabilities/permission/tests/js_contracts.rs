@@ -80,6 +80,21 @@ fn shell(command: &str) -> Signal {
 
 /// The host's answer, and whether the guard's question was asked.
 fn run(skill: Skill, command: &str) -> (Option<PermissionDecision>, bool) {
+    run_contract(skill, "shell-file-write-guard", command)
+}
+
+/// A shipped contract, as it is loaded.
+fn shipped(id: &str) -> Skill {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/permission");
+    load_skills(&folder)
+        .unwrap()
+        .into_iter()
+        .find(|skill| skill.identity.id == id)
+        .unwrap()
+}
+
+/// The host's answer, and whether contract `id`'s question was asked.
+fn run_contract(skill: Skill, id: &str, command: &str) -> (Option<PermissionDecision>, bool) {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let capabilities: Vec<Box<dyn Capability>> = vec![Box::new(Permission::new(vec![skill]))];
     let mut engine = Engine::new(Box::new(Recording(Arc::clone(&asked))), capabilities).unwrap();
@@ -88,13 +103,81 @@ fn run(skill: Skill, command: &str) -> (Option<PermissionDecision>, bool) {
         Effect::Permission { decision, .. } => Some(*decision),
         _ => None,
     });
-    let asked = asked
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|id| id.contains("shell-file-write-guard"));
+    let asked = asked.lock().unwrap().iter().any(|asked| asked.contains(id));
 
     (decision, asked)
+}
+
+const DENIED: (Option<PermissionDecision>, bool) = (Some(PermissionDecision::Deny), false);
+const LEFT: (Option<PermissionDecision>, bool) = (None, false);
+/// Asked, and the recording judge says yes.
+const JUDGED: (Option<PermissionDecision>, bool) = (Some(PermissionDecision::Deny), true);
+
+#[test]
+fn the_shipped_write_guard_settles_plain_commands_in_code() {
+    for (command, wanted) in [
+        ("sed -i s/a/b/ src/lib.rs", DENIED),
+        ("sed -i '' 's/a/b/' src/lib.rs", DENIED),
+        ("perl -pi -e 's/a/b/' Cargo.toml", DENIED),
+        ("echo x >> .gitignore", DENIED),
+        ("cat > src/new.rs <<'EOF'\nfn main() {}\nEOF", DENIED),
+        ("rg TODO src | tee docs/todo.md", DENIED),
+        ("cargo build", LEFT),
+        ("cargo test 2>&1 > /tmp/out.txt", LEFT),
+        ("git diff > fix.patch", LEFT),
+        ("curl -o /tmp/x.json https://example.com", LEFT),
+        ("echo hi > /dev/null", LEFT),
+        ("sed -n 1,20p src/lib.rs", LEFT),
+        ("echo x > /work/app/src/a.rs", DENIED),
+        ("echo x > /Users/me/elsewhere/a.rs", LEFT),
+        (
+            "python3 - <<'EOF'\nopen('src/a.rs','w').write('x')\nEOF",
+            JUDGED,
+        ),
+        (
+            "node -e \"require('fs').writeFileSync('a.json', '{}')\"",
+            JUDGED,
+        ),
+        ("python3 scripts/generate.py", LEFT),
+    ] {
+        assert_eq!(
+            run_contract(
+                shipped("shell-file-write-guard"),
+                "shell-file-write-guard",
+                command
+            ),
+            wanted,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn the_shipped_read_guard_settles_plain_commands_in_code() {
+    for (command, wanted) in [
+        ("cat src/lib.rs", DENIED),
+        ("head -n 40 docs/guide.md", DENIED),
+        ("sed -n 1,80p src/cards/bluf.ts", DENIED),
+        ("cat /work/app/bench/ask/ranking.json", DENIED),
+        ("cat /tmp/out.json", LEFT),
+        ("tail -f server.log", LEFT),
+        ("cargo test | head -20", LEFT),
+        ("rg -n parse src", LEFT),
+        ("ls src && wc -l src/lib.rs", LEFT),
+        ("cat ~/.config/chauffeur/judge.json", LEFT),
+        ("cat src/lib.rs | wc -l", JUDGED),
+        ("python3 -c \"print(open('src/a.rs').read())\"", JUDGED),
+    ] {
+        assert_eq!(
+            run_contract(
+                shipped("shell-file-read-guard"),
+                "shell-file-read-guard",
+                command
+            ),
+            wanted,
+            "{command}"
+        );
+    }
 }
 
 #[test]

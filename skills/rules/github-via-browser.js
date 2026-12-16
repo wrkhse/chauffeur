@@ -1,3 +1,28 @@
+// GitHub through a browser or raw web requests, where its command line
+// does it directly. Code decides: a web fetch of GitHub's site, a shell
+// command that fetches it (curl, wget, or a script making the request), or
+// Code Mode code that opens or fetches it. A call that already uses the
+// command line is left alone.
+// Commands that run the command after them.
+const WRAPPERS = ["sudo", "doas", "env", "nice", "nohup", "time", "command", "exec", "xargs"];
+
+function unwrap(argv) {
+  let at = 0;
+  while (at < argv.length && WRAPPERS.includes(argv[at])) {
+    at += 1;
+    while (at < argv.length && (argv[at].startsWith("-") || argv[at].includes("="))) at += 1;
+  }
+  return argv.slice(at);
+}
+
+
+const SITE = /(^|[\/\s"'@.(])(api\.)?github\.com\b/i;
+const CLIS = ["gh", "git"];
+const CLI_TEXT = /(^|[\s"'`;&|(])(gh|git)\s/;
+// Programs that fetch a URL, and code that fetches or browses one.
+const FETCHERS = ["curl", "wget", "xh", "http", "https", "lynx", "w3m", "open"];
+const FETCHING = /\b(curl|wget|xh|lynx|w3m|webfetch|navigate|playwright|puppeteer|axios|urllib|safari)\b|\bfetch\(|\brequests\.(get|post|put|patch|delete)\b|\bbrowse|browser\b|\bopen\s+["']?https?:/i;
+
 export default {
   schema_version: 2,
   id: "github-via-browser",
@@ -6,20 +31,22 @@ export default {
   when: {
     tools: ["shell", "webfetch", "execute"],
   },
-  steps: [
-    {
-      id: "misuse",
-      question: "Does this call use a browser, browser-harness, or raw web requests (curl or fetch of github.com or api.github.com) to inspect or change GitHub repositories, files, issues, PRs, reviews, or actions where the gh command line can do it directly? Answer no when the call already runs gh or git. Ignore tasks that specifically require viewing or testing the GitHub web UI.",
-      yes_at_or_above: 0.7,
-      minimum_confidence: 0.4,
-    },
-  ],
+  steps: [],
   then: {
     delivery: "steer",
     text: "Chauffeur: Use gh for GitHub repository, PR, issue, and action access instead of browsing GitHub. For source files use gh api or gh repo clone as appropriate.",
   },
   cooldown_seconds: 120,
   admit(facts) {
-    return !["gh ", "git ", "\"gh\"", "\"git\""].some((text) => facts.input.includes(text));
+    if (facts.tool === "webfetch") return SITE.test(facts.input);
+    if (facts.tool === "shell") {
+      return facts.commands.some((command) => {
+        const argv = unwrap(command.argv);
+        return !CLIS.includes(argv[0])
+          && (FETCHERS.includes(argv[0]) || FETCHING.test(argv.join(" ")))
+          && argv.some((arg) => SITE.test(arg));
+      });
+    }
+    return !CLI_TEXT.test(facts.input) && FETCHING.test(facts.input) && SITE.test(facts.input);
   },
 };

@@ -553,9 +553,10 @@ fn the_shipped_javascript_contracts_match_their_json_originals() {
             original.identity.id
         );
         // The scenarios here run the fields alone; a decide added to a shipped
-        // contract needs its own tests (see js_contracts.rs) before this goes.
+        // contract needs its own tests in js_contracts.rs, and joins this list.
+        let tested = ["shell-file-write-guard", "shell-file-read-guard"];
         assert!(
-            port.script.is_none(),
+            port.script.is_none() || tested.contains(&original.identity.id.as_str()),
             "{} has decide; test it in js_contracts.rs",
             original.identity.id
         );

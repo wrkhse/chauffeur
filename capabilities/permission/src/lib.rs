@@ -308,7 +308,23 @@ fn facts(request: &SignalKind) -> serde_json::Value {
         "user_requests": user_requests,
         "host_decision": host_decision,
         "evidence": evidence::collect(request),
+        "commands": commands(action, resources),
     })
+}
+
+/// A shell request's commands, read from each resource the host split the
+/// command line into; none for other actions.
+fn commands(
+    action: &str,
+    resources: &[chauffeur_core::Resource],
+) -> Vec<chauffeur_core::shell::Command> {
+    if !matches!(action, "shell" | "bash") {
+        return Vec::new();
+    }
+    resources
+        .iter()
+        .flat_map(|resource| chauffeur_core::shell::commands(&resource.requested))
+        .collect()
 }
 
 /// The most restrictive outcome wins: deny, then ask, then allow. Prompt and

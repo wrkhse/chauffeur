@@ -1,6 +1,8 @@
-//! The shipped JavaScript rules decide exactly as the JSON rules they
-//! replaced: both run through the engine on the same seeded signals, and
-//! every question and delivery must match. The originals are fixtures.
+//! The shipped JavaScript rules that still ask the judge decide exactly as
+//! the JSON rules they replaced: both run through the engine on the same
+//! seeded signals, and every question and delivery must match. The originals
+//! are fixtures. Rules that code now decides alone are tested case by case in
+//! shipped_code.rs, and their originals are gone from the fixtures.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -215,11 +217,15 @@ fn transcript(
         .collect()
 }
 
-fn engine(folder: &Path) -> Engine {
-    Engine::hosted(vec![Box::new(Judging::new(Rules::new(
-        load_dir(folder).unwrap(),
-    )))])
-    .unwrap()
+/// The rules in `folder` that have an original among the fixtures.
+fn engine(folder: &Path, originals: &[String]) -> Engine {
+    let rules = load_dir(folder)
+        .unwrap()
+        .into_iter()
+        .filter(|rule| originals.contains(&rule.id))
+        .collect();
+
+    Engine::hosted(vec![Box::new(Judging::new(Rules::new(rules)))]).unwrap()
 }
 
 #[test]
@@ -228,6 +234,11 @@ fn the_shipped_javascript_rules_decide_as_their_json_originals() {
     let originals = root.join("tests/fixtures/json");
     let shipped = root.join("../../skills/rules");
     let mut asked = BTreeMap::new();
+    let ids: Vec<String> = load_dir(&originals)
+        .unwrap()
+        .into_iter()
+        .map(|rule| rule.id)
+        .collect();
 
     for seed in 0..SEQUENCES {
         let mut random = Seeded(seed);
@@ -239,8 +250,12 @@ fn the_shipped_javascript_rules_decide_as_their_json_originals() {
             })
             .collect();
 
-        let json = transcript(&mut engine(&originals), &signals, &mut BTreeMap::new());
-        let js = transcript(&mut engine(&shipped), &signals, &mut asked);
+        let json = transcript(
+            &mut engine(&originals, &ids),
+            &signals,
+            &mut BTreeMap::new(),
+        );
+        let js = transcript(&mut engine(&shipped, &ids), &signals, &mut asked);
 
         for (index, (json, js)) in json.iter().zip(&js).enumerate() {
             assert_eq!(
@@ -252,11 +267,6 @@ fn the_shipped_javascript_rules_decide_as_their_json_originals() {
     }
 
     // Every rule was reached, so none passes by never being asked.
-    let ids: Vec<String> = load_dir(&originals)
-        .unwrap()
-        .into_iter()
-        .map(|rule| rule.id)
-        .collect();
     for id in ids {
         assert!(
             asked.get(&id).copied().unwrap_or(0) >= MIN_ASKED,

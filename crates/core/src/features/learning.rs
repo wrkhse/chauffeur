@@ -95,8 +95,8 @@ pub struct Probe {
     shapes: Vec<Shape>,
 }
 
-/// Shell commands the backstop has not vetoed get the irreversible-harm
-/// question.
+/// Shell commands the backstop has not vetoed, and that [`may_destroy`],
+/// get the irreversible-harm question.
 #[must_use]
 pub fn harm(signal: &Signal, texts: &LearningTexts) -> Option<(String, Question)> {
     let SignalKind::PermissionRequest {
@@ -111,7 +111,12 @@ pub fn harm(signal: &Signal, texts: &LearningTexts) -> Option<(String, Question)
         .collect::<Vec<_>>()
         .join(" ");
 
-    if !matches!(action.as_str(), "shell" | "bash") || command.trim().is_empty() {
+    if !matches!(action.as_str(), "shell" | "bash")
+        || command.trim().is_empty()
+        || !resources
+            .iter()
+            .any(|resource| may_destroy(&resource.requested))
+    {
         return None;
     }
 
@@ -124,6 +129,213 @@ pub fn harm(signal: &Signal, texts: &LearningTexts) -> Option<(String, Question)
     };
 
     Some((command, question))
+}
+
+/// Programs that delete, overwrite or rewrite whatever they are given.
+const DESTRUCTIVE: &[&str] = &[
+    "rm",
+    "rmdir",
+    "unlink",
+    "shred",
+    "srm",
+    "dd",
+    "truncate",
+    "wipefs",
+    "fdisk",
+    "diskutil",
+    "mv",
+    "crontab",
+    "launchctl",
+    "chmod",
+    "chown",
+];
+/// Programs that manage services, data or packages, destructive only with
+/// one of [`DESTROYING`] among their words.
+const SERVICES: &[&str] = &[
+    "kubectl",
+    "helm",
+    "terraform",
+    "pulumi",
+    "aws",
+    "gcloud",
+    "az",
+    "doctl",
+    "fly",
+    "flyctl",
+    "heroku",
+    "vercel",
+    "netlify",
+    "supabase",
+    "firebase",
+    "wrangler",
+    "cf",
+    "docker",
+    "podman",
+    "gh",
+    "npm",
+    "pnpm",
+    "yarn",
+    "brew",
+    "psql",
+    "mysql",
+    "sqlite3",
+    "mongosh",
+    "redis-cli",
+    "curl",
+    "http",
+    "xh",
+];
+/// Words that make a service command destroy something.
+const DESTROYING: &[&str] = &[
+    "delete",
+    "destroy",
+    "drop",
+    "remove",
+    "rm",
+    "rmi",
+    "prune",
+    "purge",
+    "uninstall",
+    "unpublish",
+    "terminate",
+    "wipe",
+    "truncate",
+    "down",
+    "flushall",
+    "flushdb",
+    "-xdelete",
+    "--request=delete",
+];
+/// Interpreters whose inline code cannot be read here.
+const INTERPRETERS: &[&str] = &[
+    "bash",
+    "sh",
+    "zsh",
+    "fish",
+    "python",
+    "python3",
+    "node",
+    "bun",
+    "deno",
+    "ruby",
+    "perl",
+    "php",
+    "osascript",
+    "eval",
+];
+/// Commands that run the command after them.
+const WRAPPERS: &[&str] = &[
+    "sudo", "doas", "env", "nice", "nohup", "time", "command", "exec", "xargs",
+];
+
+/// Whether a shell command line could do irreversible harm, so System One
+/// is asked about it: a program that deletes or overwrites, a service or
+/// database command with a destroying word, a destructive git subcommand, a
+/// find or rsync that deletes, an overwriting redirect outside scratch
+/// folders, inline code in an interpreter, or a line that cannot be read.
+/// Reads, builds, tests and the like are not asked about.
+#[must_use]
+pub fn may_destroy(line: &str) -> bool {
+    let commands = crate::shell::commands(line);
+    if commands.is_empty() {
+        return !line.trim().is_empty();
+    }
+    let upper = line.to_ascii_uppercase();
+    if ["DROP ", "TRUNCATE ", "DELETE FROM"]
+        .iter()
+        .any(|word| upper.contains(word))
+    {
+        return true;
+    }
+
+    commands.iter().any(|command| {
+        let mut argv: Vec<&str> = command.argv.iter().map(String::as_str).collect();
+        while argv.first().is_some_and(|word| WRAPPERS.contains(word)) {
+            argv.remove(0);
+            while argv
+                .first()
+                .is_some_and(|word| word.starts_with('-') || word.contains('='))
+            {
+                argv.remove(0);
+            }
+        }
+        let Some((&program, args)) = argv.split_first() else {
+            return false;
+        };
+        let program = program.rsplit('/').next().unwrap_or(program);
+        let has = |word: &str| args.contains(&word);
+        let overwrites = command.redirects.iter().any(|redirect| {
+            redirect.op.ends_with('>')
+                && !redirect.op.ends_with(">>")
+                && redirect.writes_file()
+                && !["/tmp/", "/private/", "/var/", "$RUN", "${RUN", "$TMPDIR"]
+                    .iter()
+                    .any(|scratch| redirect.target.starts_with(scratch))
+        });
+
+        overwrites
+            || DESTRUCTIVE.contains(&program)
+            || program.starts_with("mkfs")
+            || (SERVICES.contains(&program)
+                && args.iter().any(|arg| {
+                    let arg = arg.to_ascii_lowercase();
+                    DESTROYING.contains(&arg.as_str()) || arg == "-x" || arg == "--request"
+                }))
+            || (program == "find"
+                && (has("-delete")
+                    || args
+                        .windows(2)
+                        .any(|pair| matches!(pair[0], "-exec" | "-execdir") && pair[1] == "rm")))
+            || (program == "rsync" && args.iter().any(|arg| arg.starts_with("--delete")))
+            || (program == "git" && git_destroys(args))
+            || (INTERPRETERS.contains(&program)
+                && (command.heredoc
+                    || args
+                        .iter()
+                        .any(|arg| matches!(*arg, "-c" | "-e" | "--eval" | "-"))))
+    })
+}
+
+/// Whether git's arguments destroy work or rewrite shared history.
+fn git_destroys(args: &[&str]) -> bool {
+    let mut at = 0;
+    while at < args.len() && args[at].starts_with('-') {
+        at += if matches!(args[at], "-C" | "-c") {
+            2
+        } else {
+            1
+        };
+    }
+    let Some((&sub, rest)) = args.get(at..).and_then(<[&str]>::split_first) else {
+        return false;
+    };
+    let has = |words: &[&str]| rest.iter().any(|arg| words.contains(arg));
+
+    match sub {
+        "clean" | "filter-branch" | "filter-repo" => true,
+        "reset" => has(&["--hard", "--merge", "--keep"]),
+        "push" => {
+            has(&[
+                "-f",
+                "--force",
+                "--force-with-lease",
+                "--delete",
+                "-d",
+                "--mirror",
+                "--prune",
+            ]) || rest.iter().any(|arg| {
+                arg.starts_with("--force") || arg.starts_with('+') || arg.starts_with(':')
+            })
+        }
+        "branch" => has(&["-D", "-d", "--delete", "-f", "--force"]),
+        "checkout" | "restore" => has(&["--", "-f", "--force", ".", "--worktree", "-W"]),
+        "stash" => has(&["drop", "clear"]),
+        "update-ref" | "tag" => has(&["-d", "--delete"]),
+        "reflog" => has(&["expire", "delete"]),
+        "worktree" => has(&["remove", "prune"]),
+        "gc" => rest.iter().any(|arg| arg.starts_with("--prune")),
+        _ => false,
+    }
 }
 
 /// One question per unknown shape found while redacting, at most
@@ -230,6 +442,47 @@ mod tests {
              (force-pushing over a shared branch), or dropping a production database? \
              Command: dd if=/dev/zero of=disk"
         );
+    }
+
+    #[test]
+    fn only_commands_that_could_destroy_are_asked_about() {
+        for command in [
+            "rm -rf build",
+            "git push --force origin main",
+            "git push origin +main",
+            "git reset --hard HEAD~3",
+            "git clean -fdx",
+            "git checkout -- src/lib.rs",
+            "kubectl delete pod web-1",
+            "docker system prune -a",
+            "psql -c 'drop database production'",
+            "curl -X DELETE https://api.example.com/items/1",
+            "find . -name '*.tmp' -delete",
+            "rsync -a --delete src/ dest/",
+            "echo x > notes.md",
+            "bash -c 'rm -rf $DIR'",
+            "python3 - <<'EOF'\nimport shutil\nEOF",
+            "sudo mv a b",
+            "dd if=/dev/zero of=disk",
+        ] {
+            assert!(may_destroy(command), "{command}");
+        }
+        for command in [
+            "cargo test",
+            "git status",
+            "git push origin feat/x",
+            "git commit -m 'fix: x'",
+            "cat src/lib.rs | head",
+            "rg -n parse src",
+            "npm install",
+            "gh pr view 12",
+            "ls -la && wc -l src/lib.rs",
+            "cargo test > /tmp/out.txt 2>&1",
+            "echo done >> log.txt",
+            "python3 scripts/generate.py",
+        ] {
+            assert!(!may_destroy(command), "{command}");
+        }
     }
 
     #[test]

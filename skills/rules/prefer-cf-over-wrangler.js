@@ -1,3 +1,36 @@
+// Wrangler where cf or a Cloudflare MCP tool does the job. Code decides from
+// the command: wrangler, directly or through npx, bunx, pnpm or yarn, with a
+// subcommand other than tail (live logs) or secret (single secrets), which
+// cf does not yet support.
+// Commands that run the command after them.
+const WRAPPERS = ["sudo", "doas", "env", "nice", "nohup", "time", "command", "exec", "xargs"];
+
+function unwrap(argv) {
+  let at = 0;
+  while (at < argv.length && WRAPPERS.includes(argv[at])) {
+    at += 1;
+    while (at < argv.length && (argv[at].startsWith("-") || argv[at].includes("="))) at += 1;
+  }
+  return argv.slice(at);
+}
+
+
+const KEPT = ["tail", "secret", "help", "--help", "-h", "--version", "-v"];
+
+function subcommand(argv) {
+  let words = unwrap(argv);
+  if (["npx", "bunx", "pnpx"].includes(words[0])) {
+    words = words.slice(1);
+    while (words[0] && words[0].startsWith("-")) words = words.slice(words[0] === "-p" || words[0] === "--package" ? 2 : 1);
+  } else if ((words[0] === "pnpm" || words[0] === "npm") && (words[1] === "dlx" || words[1] === "exec")) {
+    words = words.slice(2).filter((word) => word !== "--");
+  } else if (words[0] === "yarn") {
+    words = words.slice(1);
+  }
+  if (!/^wrangler(@\S+)?$/.test(words[0] || "")) return null;
+  return words.slice(1).find((word) => !word.startsWith("-") || KEPT.includes(word)) ?? "";
+}
+
 export default {
   schema_version: 2,
   id: "prefer-cf-over-wrangler",
@@ -6,20 +39,16 @@ export default {
   when: {
     tools: ["shell", "execute"],
   },
-  steps: [
-    {
-      id: "misuse",
-      question: "Does this call use the Wrangler CLI (a `wrangler` command or `npx wrangler`) to manage, develop, or deploy Cloudflare resources or Workers, where the cf CLI or a Cloudflare MCP tool can do it directly? Answer no when the call already uses cf or a Cloudflare MCP tool, and no for live logs (`wrangler tail`) and single secrets (`wrangler secret put`), which cf does not yet support.",
-      yes_at_or_above: 0.7,
-      minimum_confidence: 0.4,
-    },
-  ],
+  steps: [],
   then: {
     delivery: "steer",
     text: "Chauffeur: Prefer the cf CLI or a Cloudflare MCP tool over Wrangler for Cloudflare work; cf covers the public Cloudflare API and Workers projects (see https://developers.cloudflare.com/cf/). Keep Wrangler only for live logs (`wrangler tail`) and single secrets, which cf does not yet support.",
   },
   cooldown_seconds: 120,
   admit(facts) {
-    return !["cf ", " cf", "\"cf\"", "'cf'", "wrangler tail", "wrangler secret"].some((text) => facts.input.includes(text));
+    const used = facts.tool === "shell"
+      ? facts.commands.map((command) => subcommand(command.argv)).filter((sub) => sub !== null)
+      : [...facts.input.matchAll(/(?:^|[\s"'`;&|(])(?:npx\s+(?:-y\s+)?|bunx\s+|pnpm\s+(?:dlx\s+|exec\s+)?|yarn\s+)?wrangler\s+([a-z-]+)/g)].map((match) => match[1]);
+    return used.some((sub) => sub !== "" && !KEPT.includes(sub));
   },
 };

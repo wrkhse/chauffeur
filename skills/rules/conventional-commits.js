@@ -1,3 +1,56 @@
+// A git commit whose message is not a Conventional Commit. Code decides:
+// the message is read from git commit -m (or --message) and checked against
+// the format. A commit with no message on its command line (an editor, -F,
+// --no-edit) is left alone, as are merges, reverts and fixups.
+// Commands that run the command after them.
+const WRAPPERS = ["sudo", "doas", "env", "nice", "nohup", "time", "command", "exec", "xargs"];
+
+function unwrap(argv) {
+  let at = 0;
+  while (at < argv.length && WRAPPERS.includes(argv[at])) {
+    at += 1;
+    while (at < argv.length && (argv[at].startsWith("-") || argv[at].includes("="))) at += 1;
+  }
+  return argv.slice(at);
+}
+
+
+const CONVENTIONAL = /^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([^()]+\))?!?: \S/;
+const EXEMPT = /^(Merge |Revert |fixup! |squash! |amend! )/;
+
+// The -m message of a git commit in parsed shell commands.
+function fromCommands(commands) {
+  for (const command of commands) {
+    const argv = unwrap(command.argv);
+    if (argv[0] !== "git") continue;
+    let at = 1;
+    while (at < argv.length && argv[at].startsWith("-")) at += argv[at] === "-C" || argv[at] === "-c" ? 2 : 1;
+    if (argv[at] !== "commit") continue;
+    for (let index = at + 1; index < argv.length; index += 1) {
+      const arg = argv[index];
+      if (arg.startsWith("--message=")) return arg.slice("--message=".length);
+      if (arg === "--message") return argv[index + 1] ?? null;
+      const short = /^-[a-zA-Z]*m(.*)$/.exec(arg);
+      if (short && !arg.startsWith("--")) return short[1] || (argv[index + 1] ?? null);
+    }
+  }
+  return null;
+}
+
+// The same from Code Mode's code, where the command sits in a string.
+function fromCode(input) {
+  let code = input;
+  try {
+    code = JSON.parse(input).code ?? input;
+  } catch {
+    // A clipped input is read as it is.
+  }
+  const commit = /git(?:\s+-[cC]\s+\S+)*\s+commit\b([^\n]*)/.exec(code);
+  if (!commit) return null;
+  const message = /(?:\s-[a-zA-Z]*m|\s--message)(?:=|\s+)\\?(["'])(.*?)\\?\1/.exec(commit[1]);
+  return message ? message[2] : null;
+}
+
 export default {
   schema_version: 2,
   id: "conventional-commits",
@@ -6,20 +59,16 @@ export default {
   when: {
     tools: ["shell", "execute"],
   },
-  steps: [
-    {
-      id: "nonconventional",
-      question: "Does this call create a git commit whose message does not follow the Conventional Commits format (a lowercase type such as feat, fix, docs, style, refactor, perf, test, build, ci, chore, or revert, optionally with a scope in parentheses, followed by a colon and a short description)? Answer no for merge commits, commits created by git itself, and messages that already follow the format.",
-      yes_at_or_above: 0.7,
-      minimum_confidence: 0.4,
-    },
-  ],
+  steps: [],
   then: {
     delivery: "steer",
     text: "Chauffeur: Use Conventional Commits for commit messages, e.g. `feat(scope): short description` or `fix: ...` (see https://www.conventionalcommits.org/).",
   },
   cooldown_seconds: 120,
   admit(facts) {
-    return !["feat:", "feat(", "fix:", "fix(", "docs:", "docs(", "chore:", "chore(", "refactor:", "refactor(", "perf:", "perf(", "test:", "test(", "build:", "build("].some((text) => facts.input.includes(text));
+    const message = facts.tool === "shell" ? fromCommands(facts.commands) : fromCode(facts.input);
+    if (message === null) return false;
+    const subject = message.split("\n")[0].trim();
+    return subject !== "" && !EXEMPT.test(subject) && !CONVENTIONAL.test(subject);
   },
 };
