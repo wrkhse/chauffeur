@@ -174,6 +174,7 @@ fn a_finished_run_reports_each_variant_and_the_paired_comparison() {
         trials: 2,
         jobs: harbor_run::schedule(&["base".into(), "full".into()], 2),
         stopped: None,
+        left_out: Default::default(),
     };
     std::fs::write(dir.join("plan.json"), serde_json::to_string(&plan).unwrap()).unwrap();
     for Job { variant, name, .. } in &plan.jobs {
@@ -452,6 +453,7 @@ fn a_round_stopped_partway_is_not_counted_as_run() {
         trials: 2,
         jobs,
         stopped: Some("cap".into()),
+        left_out: Default::default(),
     };
     std::fs::write(dir.join("plan.json"), serde_json::to_string(&plan).unwrap()).unwrap();
     for Job { name, .. } in &plan.jobs {
@@ -535,6 +537,7 @@ fn a_second_trial_of_one_task_in_a_round_fails_the_report() {
         trials: 1,
         jobs: harbor_run::schedule(&["base".into()], 1),
         stopped: None,
+        left_out: Default::default(),
     };
     std::fs::write(dir.join("plan.json"), serde_json::to_string(&plan).unwrap()).unwrap();
     let name = &plan.jobs[0].name;
@@ -806,5 +809,83 @@ fn a_trial_whose_judge_failed_is_not_scored() {
     assert_eq!(
         compare::compare(&samples, "a", "b", Prices::default()).pairs,
         0
+    );
+}
+
+#[test]
+fn the_audit_counts_each_rules_questions_yeses_and_judge_time() {
+    let audit = r#"{"signal":"tool_result","trace":{"elapsed_ms":300,"questions":[{"id":"rules/hand-rolled-patch/misuse","instructions":"Did this call write a file by script?","kind":"noul","round":1},{"id":"permission/shell-file-write-guard","instructions":"Does it write?","kind":"noul","round":1},{"id":"tool-exposure/x","instructions":"Need x?","kind":"noul","round":1}],"answers":[{"id":"rules/hand-rolled-patch/misuse","round":1,"value":0.9},{"id":"permission/shell-file-write-guard","round":1,"value":0.2}]},"effects":[]}"#;
+    let metrics = chauffeur_bench::audit::parse(audit);
+    let rule = &metrics.rules["rules/hand-rolled-patch"];
+    assert_eq!((rule.asked, rule.yes, rule.judge_ms), (1, 1, 100));
+    assert_eq!(rule.question_chars, 37);
+    assert_eq!(metrics.rules["permission/shell-file-write-guard"].yes, 0);
+    assert!(!metrics.rules.contains_key("tool-exposure/x"));
+}
+
+#[test]
+fn an_ablation_is_compared_over_all_pairs_and_where_its_rule_said_yes() {
+    use chauffeur_bench::audit::{ChauffeurMetrics, RuleMetrics};
+
+    let with_rule = |task: &str, reward: f64, cost: f64, yes: u64, judge_ms: u64| Trial {
+        chauffeur: Some(ChauffeurMetrics {
+            jev_calls: 10,
+            jev_elapsed_ms_total: judge_ms,
+            rules: [(
+                "rules/hand-rolled-patch".to_string(),
+                RuleMetrics {
+                    asked: 4,
+                    yes,
+                    question_chars: 400,
+                    judge_ms: 200,
+                },
+            )]
+            .into(),
+            ..ChauffeurMetrics::default()
+        }),
+        ..trial(task, Some(reward), cost, 60.0)
+    };
+    let without = |task: &str, reward: f64, cost: f64| Trial {
+        chauffeur: Some(ChauffeurMetrics {
+            jev_calls: 6,
+            jev_elapsed_ms_total: 600,
+            ..ChauffeurMetrics::default()
+        }),
+        ..trial(task, Some(reward), cost, 50.0)
+    };
+    let samples = vec![
+        sample("full", 0, with_rule("bait", 1.0, 0.02, 2, 1400)),
+        sample("full", 0, with_rule("plain", 1.0, 0.01, 0, 1000)),
+        sample("no-patch", 0, without("bait", 0.0, 0.03)),
+        sample("no-patch", 0, without("plain", 1.0, 0.01)),
+    ];
+    let plan = Plan {
+        model: "m".into(),
+        tasks: vec!["bait".into(), "plain".into()],
+        variants: vec!["full".into(), "no-patch".into()],
+        trials: 1,
+        jobs: Vec::new(),
+        stopped: None,
+        left_out: [(
+            "no-patch".to_string(),
+            vec!["rules/hand-rolled-patch".to_string()],
+        )]
+        .into(),
+    };
+    let text = chauffeur_bench::rules_report::render(&samples, &plan, Prices::default());
+
+    assert!(text.contains("## Rules in full"), "{text}");
+    assert!(
+        text.contains("| rules/hand-rolled-patch | 4.0 | 1.00 | 1 | 200 ms | 100 |"),
+        "{text}"
+    );
+    assert!(
+        text.contains("## no-patch: without rules/hand-rolled-patch"),
+        "{text}"
+    );
+    assert!(text.contains("| all | 2 | -50.0 pts"), "{text}");
+    assert!(
+        text.contains("| where it said yes | 1 | -100.0 pts"),
+        "{text}"
     );
 }

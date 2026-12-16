@@ -1,0 +1,10 @@
+{
+  "name": "cache",
+  "port": 7431,
+  "timeoutMs": 30000,
+  "healthcheck": {
+    "path": "/health",
+    "timeout": 5
+  },
+  "retries": 3
+}

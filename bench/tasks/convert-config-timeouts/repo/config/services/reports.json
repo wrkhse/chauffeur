@@ -1,0 +1,10 @@
+{
+  "name": "reports",
+  "port": 7155,
+  "timeout": 45,
+  "healthcheck": {
+    "path": "/health",
+    "timeout": 5
+  },
+  "retries": 1
+}

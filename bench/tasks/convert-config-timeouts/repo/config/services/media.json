@@ -1,0 +1,10 @@
+{
+  "name": "media",
+  "port": 8850,
+  "timeout": 120,
+  "healthcheck": {
+    "path": "/health",
+    "timeout": 5
+  },
+  "retries": 1
+}

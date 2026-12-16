@@ -34,6 +34,37 @@ pub struct ChauffeurMetrics {
     pub steers: u64,
     /// Permission effects by decision (`allow`, `deny`, `ask`).
     pub permissions: BTreeMap<String, u64>,
+    /// Each rule and permission contract the judge was asked about, by
+    /// `rules/<id>` or `permission/<id>`.
+    #[serde(default)]
+    pub rules: BTreeMap<String, RuleMetrics>,
+}
+
+/// What one rule or contract cost and did in a run.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RuleMetrics {
+    /// Questions the judge was asked for it.
+    pub asked: u64,
+    /// Answers of yes (P >= 0.7): the times it would act.
+    pub yes: u64,
+    /// Characters of its questions' wording, the bulk of what a judge bills.
+    pub question_chars: u64,
+    /// Its share of judge time: each call's time split evenly over the call's
+    /// questions.
+    pub judge_ms: u64,
+}
+
+/// A yes/no answer at or above this acts.
+const YES: f64 = 0.7;
+
+/// `rules/<id>` or `permission/<id>` for a question ID such as
+/// `rules/hand-rolled-patch/misuse`; none for other capabilities.
+fn rule_key(question: &str) -> Option<String> {
+    let mut parts = question.split('/');
+    let capability = parts.next()?;
+    let id = parts.next()?;
+    matches!(capability, "rules" | "permission").then(|| format!("{capability}/{id}"))
 }
 
 /// Summarize an audit log. Unparseable lines are counted, not fatal.
@@ -90,6 +121,48 @@ fn add_trace(metrics: &mut ChauffeurMetrics, trace: &Value) {
     }
     if errored {
         metrics.jev_errors = metrics.jev_errors.saturating_add(1);
+    }
+
+    let list = |key: &str| {
+        trace
+            .get(key)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let questions = list("questions");
+    let share = elapsed / u64::try_from(questions.len().max(1)).unwrap_or(1);
+    for question in &questions {
+        let Some(key) = question
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(rule_key)
+        else {
+            continue;
+        };
+        let chars = question
+            .get("instructions")
+            .and_then(Value::as_str)
+            .map_or(0, |text| text.chars().count());
+        let rule = metrics.rules.entry(key).or_default();
+        rule.asked = rule.asked.saturating_add(1);
+        rule.question_chars = rule
+            .question_chars
+            .saturating_add(u64::try_from(chars).unwrap_or(u64::MAX));
+        rule.judge_ms = rule.judge_ms.saturating_add(share);
+    }
+    for answer in list("answers") {
+        let Some(key) = answer.get("id").and_then(Value::as_str).and_then(rule_key) else {
+            continue;
+        };
+        if answer
+            .get("value")
+            .and_then(Value::as_f64)
+            .is_some_and(|p| p >= YES)
+        {
+            let rule = metrics.rules.entry(key).or_default();
+            rule.yes = rule.yes.saturating_add(1);
+        }
     }
 }
 

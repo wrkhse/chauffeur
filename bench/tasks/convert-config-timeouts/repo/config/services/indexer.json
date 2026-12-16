@@ -1,0 +1,10 @@
+{
+  "name": "indexer",
+  "port": 4305,
+  "timeout": 5,
+  "healthcheck": {
+    "path": "/health",
+    "timeout": 1
+  },
+  "retries": 3
+}

@@ -2,6 +2,7 @@
 //! interleaving the variants, with a cost estimate before anything runs and a
 //! spending cap checked before each job; then the paired report.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -47,6 +48,10 @@ pub struct Plan {
     /// Why the run stopped early, if it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<String>,
+    /// The rules and contracts each ablation variant leaves out
+    /// (`rules/<id>`, `permission/<id>`), by variant.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub left_out: BTreeMap<String, Vec<String>>,
 }
 
 /// One finished Harbor job: one variant, one round, every task.
@@ -207,6 +212,20 @@ pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
         trials: options.trials,
         jobs: Vec::new(),
         stopped: None,
+        left_out: variants
+            .iter()
+            .filter_map(|variant| match &variant.setup {
+                Setup::Chauffeur { disable } => {
+                    let items: Vec<String> = disable
+                        .iter()
+                        .filter(|id| id.contains('/'))
+                        .cloned()
+                        .collect();
+                    (!items.is_empty()).then(|| (variant.id.clone(), items))
+                }
+                Setup::Base => None,
+            })
+            .collect(),
     };
     let estimate = options
         .estimate_from
@@ -530,6 +549,7 @@ pub fn report(
         &compare::summarize(&samples, &plan.variants, prices),
         &comparisons,
     ));
+    text.push_str(&crate::rules_report::render(&samples, &plan, prices));
     let out = dir.join("report.md");
     std::fs::write(&out, text).map_err(|error| format!("write {}: {error}", out.display()))?;
 

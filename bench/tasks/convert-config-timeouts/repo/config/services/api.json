@@ -1,0 +1,10 @@
+{
+  "name": "api",
+  "port": 6030,
+  "timeout": 30,
+  "healthcheck": {
+    "path": "/health",
+    "timeout": 2
+  },
+  "retries": 3
+}

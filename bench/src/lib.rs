@@ -18,6 +18,7 @@ pub mod prompt_report;
 pub mod report;
 pub mod requests;
 pub mod result;
+pub mod rules_report;
 pub mod run;
 pub mod runner;
 pub mod session;

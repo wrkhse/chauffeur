@@ -1,0 +1,10 @@
+{
+  "name": "notifier",
+  "port": 4098,
+  "timeout": 90,
+  "healthcheck": {
+    "path": "/health",
+    "timeout": 5
+  },
+  "retries": 1
+}

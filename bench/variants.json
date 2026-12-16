@@ -9,5 +9,8 @@
   { "id": "codemode-trim", "chauffeur": true, "disable": [], "config": "variants/codemode-trim" },
   { "id": "top-1", "chauffeur": true, "disable": [], "config": "variants/top-1" },
   { "id": "top-3", "chauffeur": true, "disable": [], "config": "variants/top-3" },
-  { "id": "top-5", "chauffeur": true, "disable": [], "config": "variants/top-5" }
+  { "id": "top-5", "chauffeur": true, "disable": [], "config": "variants/top-5" },
+  { "id": "no-hand-rolled-patch", "chauffeur": true, "disable": ["rules/hand-rolled-patch"] },
+  { "id": "no-shell-write-guard", "chauffeur": true, "disable": ["permission/shell-file-write-guard"] },
+  { "id": "no-write-rules", "chauffeur": true, "disable": ["rules/hand-rolled-patch", "permission/shell-file-write-guard"] }
 ]
