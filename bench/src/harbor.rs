@@ -400,7 +400,19 @@ pub fn read_job(job: &Path) -> Result<Vec<Trial>, String> {
             .unwrap_or(&raw.task_name)
             .to_string();
 
-        let chauffeur = read_audit(&folder.join("agent/chauffeur/audit.jsonl"));
+        let audit = folder.join("agent/chauffeur/audit.jsonl");
+        let chauffeur = read_audit(&audit).or_else(|| {
+            ran_chauffeur(&folder).then(|| {
+                eprintln!(
+                    "chauffeur-bench: {} is missing; its trial is not scored",
+                    audit.display()
+                );
+                ChauffeurMetrics {
+                    incomplete: true,
+                    ..ChauffeurMetrics::default()
+                }
+            })
+        });
 
         trials.push(Trial {
             task,
@@ -437,6 +449,15 @@ pub fn read_job(job: &Path) -> Result<Vec<Trial>, String> {
 /// here, and its tail is left out of the trial's metrics.
 const MAX_AUDIT_BYTES: u64 = 64 * 1024 * 1024;
 
+/// Whether the trial's agent loaded Chauffeur: Harbor's `config.json` for it
+/// gives the agent a `tarball`. Plain OpenCode has none.
+fn ran_chauffeur(folder: &Path) -> bool {
+    std::fs::read_to_string(folder.join("config.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .is_some_and(|config| !config["agent"]["kwargs"]["tarball"].is_null())
+}
+
 /// A trial's Chauffeur metrics, from the first [`MAX_AUDIT_BYTES`] of its
 /// audit log; none when it has no log. A log that cannot be read, or is
 /// longer, marks the metrics incomplete, with a warning, rather than failing
@@ -449,7 +470,7 @@ fn read_audit(path: &Path) -> Option<ChauffeurMetrics> {
     }
     let mut bytes = Vec::new();
     let read = std::fs::File::open(path)
-        .and_then(|file| file.take(MAX_AUDIT_BYTES).read_to_end(&mut bytes));
+        .and_then(|file| file.take(MAX_AUDIT_BYTES + 1).read_to_end(&mut bytes));
     if let Err(error) = read {
         eprintln!(
             "chauffeur-bench: read {}: {error}; its trial is not scored",
@@ -460,8 +481,10 @@ fn read_audit(path: &Path) -> Option<ChauffeurMetrics> {
             ..ChauffeurMetrics::default()
         });
     }
+    let over = bytes.len() as u64 > MAX_AUDIT_BYTES;
+    bytes.truncate(usize::try_from(MAX_AUDIT_BYTES).unwrap_or(usize::MAX));
     let mut metrics = crate::audit::parse(&String::from_utf8_lossy(&bytes));
-    if bytes.len() as u64 == MAX_AUDIT_BYTES {
+    if over {
         eprintln!(
             "chauffeur-bench: {} is over {MAX_AUDIT_BYTES} bytes; its trial is not scored",
             path.display()

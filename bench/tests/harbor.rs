@@ -110,10 +110,20 @@ fn a_job_folder_reads_as_trials() {
             "b__2",
             r#"{"task_name":"chauffeur-bench/b","verifier_result":null,"exception_info":{"exception_type":"AgentTimeoutError"}}"#,
         ),
+        (
+            "c__3",
+            r#"{"task_name":"chauffeur-bench/c","verifier_result":{"rewards":{"reward":1.0}},"exception_info":null}"#,
+        ),
     ] {
         std::fs::create_dir_all(job.join(trial)).unwrap();
         std::fs::write(job.join(trial).join("result.json"), body).unwrap();
     }
+    // c ran Chauffeur but left no audit log: not scored.
+    std::fs::write(
+        job.join("c__3/config.json"),
+        r#"{"agent":{"kwargs":{"tarball":"/dist/chauffeur.tar.gz"}}}"#,
+    )
+    .unwrap();
 
     let trials = harbor::read_job(&job).unwrap();
 
@@ -124,5 +134,7 @@ fn a_job_folder_reads_as_trials() {
     assert_eq!(trials[0].agent_seconds, Some(12.0));
     assert_eq!(trials[1].exception.as_deref(), Some("AgentTimeoutError"));
     assert_eq!(trials[1].agent_seconds, None);
+    assert!(!trials[0].judge_failed() && trials[0].chauffeur.is_none());
+    assert!(trials[2].judge_failed());
     let _ = std::fs::remove_dir_all(&job);
 }

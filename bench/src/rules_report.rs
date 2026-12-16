@@ -74,15 +74,16 @@ fn covers(item: &str, key: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// The first variant that ran Chauffeur and leaves nothing out.
+/// The variant every ablation is measured against: `full`, when it ran
+/// Chauffeur. Without it there is no section, rather than one measured
+/// against a variant that changes something else (such as `top-1`).
+const REFERENCE: &str = "full";
+
 fn reference(samples: &[Sample], plan: &Plan) -> Option<String> {
-    plan.variants
-        .iter()
-        .find(|variant| {
-            !plan.left_out.contains_key(*variant)
-                && of(samples, variant).any(|s| s.trial.chauffeur.is_some())
-        })
-        .cloned()
+    (plan.variants.iter().any(|variant| variant == REFERENCE)
+        && !plan.left_out.contains_key(REFERENCE)
+        && of(samples, REFERENCE).any(|s| s.trial.chauffeur.is_some()))
+    .then(|| REFERENCE.to_string())
 }
 
 /// The variant's scored trials: a reward to count, and a judge that worked.
