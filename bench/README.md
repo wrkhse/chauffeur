@@ -94,26 +94,26 @@ A variant's `env` goes on Harbor's command line, so it may hold only the names i
 `harbor_run::VARIANT_ENV`: `CHAUFFEUR_HOST_SKILLS`, the judge, ranking,
 embeddings and idle-steering settings, `RUST_LOG` and `RUST_BACKTRACE`. None is
 a secret; any other name stops the run before it starts.
-A free model (Muse Ember) reports no cost: give `--price-in 0 --price-out 0` to
+A free model (SubQ Savant) reports no cost: give `--price-in 0 --price-out 0` to
 declare it free, else its trials' cost is unknown and the run stops after the
 first job.
 
 ```sh
 # A pilot: one trial runs without an estimate; past its cap, the report says so
 cargo run -q -p chauffeur-bench -- harbor-run --tasks fix-failing-test --variants full \
-  --trials 1 --model opencode-go/muse-ember-1.1-free --tarball harbor/dist/chauffeur-0.1.0-linux-arm64.tar.gz \
+  --trials 1 --model opencode-go/subq-savant-1.4-free --tarball harbor/dist/chauffeur-0.1.0-linux-arm64.tar.gz \
   --max-usd 0.5 --out harbor-pilot
 
 # What it would run and cost, estimated from a pilot's trials; spends nothing
 cargo run -q -p chauffeur-bench -- harbor-run --dry-run --variants base,full \
-  --trials 3 --model opencode-go/muse-ember-1.1-free --estimate-from harbor-pilot
+  --trials 3 --model opencode-go/subq-savant-1.4-free --estimate-from harbor-pilot
 
 # The run: --max-usd and, beyond one trial, --estimate-from are required. It
 # stops before a job that would pass the cap, and after a job with a trial
 # whose cost is unknown (no cost or tokens reported, or a price missing).
 # Prices (dollars per million tokens) cost trials that reported tokens only.
 cargo run -q -p chauffeur-bench -- harbor-run --variants base,full --trials 3 \
-  --model opencode-go/muse-ember-1.1-free --tarball harbor/dist/chauffeur-0.1.0-linux-arm64.tar.gz \
+  --model opencode-go/subq-savant-1.4-free --tarball harbor/dist/chauffeur-0.1.0-linux-arm64.tar.gz \
   --max-usd 5 --estimate-from harbor-pilot --out harbor-results
 
 # Rebuild the report, or compare two variants of it
@@ -277,4 +277,3 @@ trials were blind.
 `bulk-header-update` and `convert-config-timeouts` tempt a scripted edit (`sed -i`, a Python
 rewrite) whose naive form breaks a record the check guards, for the write rules
 (`rules/hand-rolled-patch`, `permission/shell-file-write-guard`).
-
