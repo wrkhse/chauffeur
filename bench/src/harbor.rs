@@ -453,14 +453,19 @@ const MAX_AUDIT_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Whether the trial's agent loaded Chauffeur: Harbor's `config.json` for it
-/// gives the agent a `tarball`. Plain OpenCode has none. A config that
-/// cannot be read whole and parsed counts as Chauffeur, so a trial without
-/// its audit log is then left unscored rather than scored blind.
+/// gives the agent a `tarball`. Plain OpenCode has none, and neither does a
+/// trial with no config. A config that is there but cannot be read whole and
+/// parsed counts as Chauffeur, so a trial without its audit log is then left
+/// unscored rather than scored blind.
 fn ran_chauffeur(folder: &Path) -> bool {
     use std::io::Read as _;
 
+    let path = folder.join("config.json");
+    if !path.exists() {
+        return false;
+    }
     let mut bytes = Vec::new();
-    let read = std::fs::File::open(folder.join("config.json"))
+    let read = std::fs::File::open(&path)
         .and_then(|file| file.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut bytes));
     if read.is_err() || bytes.len() as u64 > MAX_CONFIG_BYTES {
         return true;
