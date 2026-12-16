@@ -40,6 +40,7 @@ bash "$check" "$good" 0 "$model" > "$tmp/good.out" 2>&1
 {
   printf '%s\n' 'Review event counts: step_finish=1 step_start=1 text=1 tool_use=1'
   printf '%s\n' 'Review tool kinds: other=1'
+  printf '%s\n' 'Review error kinds: '
   printf '%s\n' \
     'Review step timings ms: 2' \
     'Review token totals: input=10 output=2 reasoning=5' \
@@ -98,6 +99,26 @@ expect_failure error "$tmp/error.jsonl" 0 \
   '::error title=review_error_event::review reported 1 error event(s) for opencode/test-model'
 if grep -qF 'SECRET_ERROR_TEXT_LEAK' "$tmp/error.out"; then
   printf 'FAIL: error telemetry leaked error text\n' >&2
+  exit 1
+fi
+grep -qxF 'Review error kinds: provider/-=1' "$tmp/error.out" || {
+  printf 'FAIL: error kinds did not name the part error\n' >&2
+  exit 1
+}
+
+printf '%s\n' \
+  '{"type":"error","error":{"type":"provider.auth","status":401,"message":"SECRET_ERROR_TEXT_LEAK"}}' \
+  '{"type":"error","error":{"type":"bad kind <x>","status":500,"message":"SECRET_ERROR_TEXT_LEAK"}}' \
+  > "$tmp/provider.jsonl"
+expect_failure provider "$tmp/provider.jsonl" 0 \
+  '::error title=review_error_event::review reported 2 error event(s) for opencode/test-model'
+grep -qxF 'Review error kinds: other=1 provider.auth/401=1' "$tmp/provider.out" || {
+  printf 'FAIL: error kinds did not name the provider error and hide the hostile one\n' >&2
+  cat "$tmp/provider.out" >&2
+  exit 1
+}
+if grep -qF 'SECRET_ERROR_TEXT_LEAK' "$tmp/provider.out"; then
+  printf 'FAIL: provider error telemetry leaked error text\n' >&2
   exit 1
 fi
 printf 'ok: error telemetry prints counts only\n'

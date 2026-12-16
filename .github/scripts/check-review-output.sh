@@ -3,7 +3,8 @@ set -euo pipefail
 
 # Five distinct no-result failures, each named, so a review that produces no
 # usable verdict is diagnosable from the job log alone. Telemetry is counts,
-# kinds and timings only: never the prompt, event text or token contents.
+# kinds, error types and HTTP statuses, and timings only: never the prompt,
+# event text, error messages or token contents.
 events=${1:?usage: check-review-output.sh EVENTS STATUS MODEL}
 status=${2:?usage: check-review-output.sh EVENTS STATUS MODEL}
 model=${3:?usage: check-review-output.sh EVENTS STATUS MODEL}
@@ -28,6 +29,8 @@ telemetry() {
     "$(jq -sr 'group_by(.type) | map("\(.[0].type)=\(length)") | join(" ")' "$events")"
   printf 'Review tool kinds: %s\n' \
     "$(jq -sr '[.[] | select(.type == "tool_use") | .part.tool] | map(select(. != null)) | map(if (type == "string" and length <= 40 and test("^[A-Za-z0-9_.-]+$")) then . else "other" end) | group_by(.) | map("\(.[0])=\(length)") | join(" ")' "$events")"
+  printf 'Review error kinds: %s\n' \
+    "$(jq -sr '[.[] | select(.type == "error") | "\(.error.type // .part.name // "unknown")/\(.error.status // .part.status // "-")"] | map(if test("^[A-Za-z0-9_.-]{1,60}/[0-9-]{1,3}$") then . else "other" end) | group_by(.) | map("\(.[0])=\(length)") | join(" ")' "$events")"
   printf 'Review step timings ms: %s\n' \
     "$(jq -sr '[.[] | select(.type == "step_finish") | ((.part.time.end // 0) - (.part.time.start // 0))] | add // 0' "$events")"
   printf 'Review token totals: %s\n' \
