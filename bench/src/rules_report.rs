@@ -25,13 +25,21 @@ pub fn render(samples: &[Sample], plan: &Plan, prices: Prices) -> String {
     let mut out = String::new();
     rules_table(&mut out, samples, &reference);
 
-    for (variant, items) in &plan.left_out {
+    // Only a variant that leaves out rules or contracts is an ablation here.
+    let ablations = plan.left_out.iter().filter(|(_, items)| {
+        items.iter().any(|item| {
+            ["rules", "permission"]
+                .iter()
+                .any(|capability| covers(capability, item))
+        })
+    });
+    for (variant, items) in ablations {
         let fired: BTreeSet<(String, usize)> = of(samples, &reference)
             .filter(|s| {
                 s.trial.chauffeur.as_ref().is_some_and(|metrics| {
-                    items
-                        .iter()
-                        .any(|item| metrics.rules.get(item).is_some_and(|rule| rule.yes > 0))
+                    metrics.rules.iter().any(|(key, rule)| {
+                        rule.yes > 0 && items.iter().any(|item| covers(item, key))
+                    })
                 })
             })
             .map(|s| (s.trial.task.clone(), s.round))
@@ -57,7 +65,16 @@ pub fn render(samples: &[Sample], plan: &Plan, prices: Prices) -> String {
     out
 }
 
-/// The first variant that ran Chauffeur and leaves no rule out.
+/// Whether leaving out `item` (`rules`, or `rules/<id>`) leaves out the rule
+/// `key` (`rules/<id>`).
+fn covers(item: &str, key: &str) -> bool {
+    key == item
+        || key
+            .strip_prefix(item)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// The first variant that ran Chauffeur and leaves nothing out.
 fn reference(samples: &[Sample], plan: &Plan) -> Option<String> {
     plan.variants
         .iter()
@@ -68,10 +85,12 @@ fn reference(samples: &[Sample], plan: &Plan) -> Option<String> {
         .cloned()
 }
 
+/// The variant's scored trials: a reward to count, and a judge that worked.
+/// The comparisons pair these alone, so every figure here is over them too.
 fn of<'a>(samples: &'a [Sample], variant: &'a str) -> impl Iterator<Item = &'a Sample> + 'a {
-    samples
-        .iter()
-        .filter(move |s| s.variant == variant && !s.trial.judge_failed())
+    samples.iter().filter(move |s| {
+        s.variant == variant && s.trial.reward.is_some() && !s.trial.judge_failed()
+    })
 }
 
 fn rules_table(out: &mut String, samples: &[Sample], reference: &str) {

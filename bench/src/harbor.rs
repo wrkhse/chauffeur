@@ -398,13 +398,7 @@ pub fn read_job(job: &Path) -> Result<Vec<Trial>, String> {
             .unwrap_or(&raw.task_name)
             .to_string();
 
-        let audit = folder.join("agent/chauffeur/audit.jsonl");
-        let chauffeur = audit
-            .is_file()
-            .then(|| std::fs::read_to_string(&audit))
-            .transpose()
-            .map_err(|error| format!("read {}: {error}", audit.display()))?
-            .map(|text| crate::audit::parse(&text));
+        let chauffeur = read_audit(&folder.join("agent/chauffeur/audit.jsonl"));
 
         trials.push(Trial {
             task,
@@ -435,6 +429,38 @@ pub fn read_job(job: &Path) -> Result<Vec<Trial>, String> {
     trials.sort_by(|a, b| a.task.cmp(&b.task));
 
     Ok(trials)
+}
+
+/// The most of a trial's audit log that is read; a longer log is read up to
+/// here, and its tail is left out of the trial's metrics.
+const MAX_AUDIT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// A trial's Chauffeur metrics, from the first [`MAX_AUDIT_BYTES`] of its
+/// audit log; none when it has no log. A log that cannot be read leaves the
+/// trial without metrics, with a warning, rather than failing the report.
+fn read_audit(path: &Path) -> Option<ChauffeurMetrics> {
+    use std::io::Read as _;
+
+    if !path.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    let read = std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_AUDIT_BYTES).read_to_end(&mut bytes));
+    if let Err(error) = read {
+        eprintln!(
+            "chauffeur-bench: read {}: {error}; its trial has no Chauffeur metrics",
+            path.display()
+        );
+        return None;
+    }
+    if bytes.len() as u64 == MAX_AUDIT_BYTES {
+        eprintln!(
+            "chauffeur-bench: {} is over {MAX_AUDIT_BYTES} bytes; only its start is counted",
+            path.display()
+        );
+    }
+    Some(crate::audit::parse(&String::from_utf8_lossy(&bytes)))
 }
 
 /// Seconds since the Unix epoch of a UTC timestamp as Harbor writes it,

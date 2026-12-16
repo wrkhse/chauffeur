@@ -853,23 +853,36 @@ fn an_ablation_is_compared_over_all_pairs_and_where_its_rule_said_yes() {
         }),
         ..trial(task, Some(reward), cost, 50.0)
     };
+    let broken = Trial {
+        reward: None,
+        ..with_rule("crashed", 1.0, 0.5, 3, 9000)
+    };
     let samples = vec![
+        // Leaves a whole capability out: never the reference, and no ablation
+        // section of its own.
+        sample("no-tools", 0, without("bait", 1.0, 0.01)),
         sample("full", 0, with_rule("bait", 1.0, 0.02, 2, 1400)),
         sample("full", 0, with_rule("plain", 1.0, 0.01, 0, 1000)),
+        // Broken: in no average and no pair.
+        sample("full", 0, broken),
         sample("no-patch", 0, without("bait", 0.0, 0.03)),
         sample("no-patch", 0, without("plain", 1.0, 0.01)),
+        sample("no-patch", 0, without("crashed", 1.0, 0.01)),
     ];
     let plan = Plan {
         model: "m".into(),
-        tasks: vec!["bait".into(), "plain".into()],
-        variants: vec!["full".into(), "no-patch".into()],
+        tasks: vec!["bait".into(), "plain".into(), "crashed".into()],
+        variants: vec!["no-tools".into(), "full".into(), "no-patch".into()],
         trials: 1,
         jobs: Vec::new(),
         stopped: None,
-        left_out: [(
-            "no-patch".to_string(),
-            vec!["rules/hand-rolled-patch".to_string()],
-        )]
+        left_out: [
+            ("no-tools".to_string(), vec!["tool-exposure".to_string()]),
+            (
+                "no-patch".to_string(),
+                vec!["rules/hand-rolled-patch".to_string()],
+            ),
+        ]
         .into(),
     };
     let text = chauffeur_bench::rules_report::render(&samples, &plan, Prices::default());
@@ -888,4 +901,6 @@ fn an_ablation_is_compared_over_all_pairs_and_where_its_rule_said_yes() {
         text.contains("| where it said yes | 1 | -100.0 pts"),
         "{text}"
     );
+    assert!(text.contains("over 2 scored trials"), "{text}");
+    assert!(!text.contains("no-tools"), "{text}");
 }

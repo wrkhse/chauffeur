@@ -48,8 +48,8 @@ pub struct Plan {
     /// Why the run stopped early, if it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<String>,
-    /// The rules and contracts each ablation variant leaves out
-    /// (`rules/<id>`, `permission/<id>`), by variant.
+    /// What each Chauffeur variant leaves out, by variant: capabilities
+    /// (`rules`), or single rules and contracts (`rules/<id>`, `permission/<id>`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub left_out: BTreeMap<String, Vec<String>>,
 }
@@ -216,12 +216,7 @@ pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
             .iter()
             .filter_map(|variant| match &variant.setup {
                 Setup::Chauffeur { disable } => {
-                    let items: Vec<String> = disable
-                        .iter()
-                        .filter(|id| id.contains('/'))
-                        .cloned()
-                        .collect();
-                    (!items.is_empty()).then(|| (variant.id.clone(), items))
+                    (!disable.is_empty()).then(|| (variant.id.clone(), disable.clone()))
                 }
                 Setup::Base => None,
             })
