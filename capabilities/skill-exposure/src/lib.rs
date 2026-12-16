@@ -5,7 +5,9 @@
 //! request System One judges every offered skill in one call and each one the
 //! request needs is attached. After tool results and at turn end it picks at
 //! most one hand-over, in case the agent lost track, such as driving a
-//! browser where a dedicated skill exists. Run it as
+//! browser where a dedicated skill exists. With `pick: judge-offer`, prompts
+//! are judged the same way but the accepted skills are listed for the agent to
+//! load, not attached, and nothing is handed over mid-turn. Run it as
 //! `Judging::new(SkillExposure::new(config))`, or with the shipped config as
 //! `Judging::new(SkillExposure::default())`.
 
@@ -356,10 +358,27 @@ impl Judged for SkillExposure {
                     Pick::Judge => self
                         .fan_out(signal)
                         .map(|judgment| judgment.map(Picked::skills)),
+                    Pick::JudgeOffer => {
+                        let ranking = ranking.clone();
+                        let already_offered = self.agent(&signal.agent_id).offered.clone();
+                        let limit = self.config.offer;
+
+                        self.fan_out(signal).map(|judgment| {
+                            judgment.map(move |mut selected| {
+                                selected.retain(|id| !already_offered.contains(id));
+                                selected.sort_by_key(|id| fanout::rank(&ranking, id));
+                                selected.truncate(limit);
+                                Picked {
+                                    offered: selected,
+                                    ..Picked::default()
+                                }
+                            })
+                        })
+                    }
                 }
             }
             SignalKind::AgentRequest { .. } => match self.config.pick {
-                Pick::Agent => self.offer(signal).map(Judgment::done),
+                Pick::Agent | Pick::JudgeOffer => self.offer(signal).map(Judgment::done),
                 Pick::Judge => self.request(signal),
             },
             SignalKind::ToolResult { .. } | SignalKind::TurnEnd { .. }

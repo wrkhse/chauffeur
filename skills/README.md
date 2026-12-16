@@ -31,6 +31,15 @@ the agent loads one with OpenCode's skill tool. To list five:
 { "offer": 5 }
 ```
 
+To have Jev filter prompt candidates while the agent decides which skills to
+load, without automatic attachment or mid-turn hand-overs:
+
+```json
+{ "pick": "judge-offer", "offer": 3 }
+```
+
+The agent's own requests still list the closest matching skills.
+
 Or to have Jev judge each skill and attach the needed ones, and only on a
 surer yes:
 
