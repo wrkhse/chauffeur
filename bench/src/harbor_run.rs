@@ -315,12 +315,15 @@ pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
                 return Err(error);
             }
         };
-        // A trial whose cost is unknown may have spent anything, so the cap
-        // can no longer be held: the job counts, and the run stops.
+        // Unknown usage costs zero only when all prices are explicitly free.
+        // Invalid reported costs still stop the run, even for free models.
         // A task with no trial is a cost unknown too: Harbor may have run it.
         let unknown: Vec<&str> = trials
             .iter()
-            .filter(|trial| options.prices.cost(&trial.usage).is_none())
+            .filter(|trial| {
+                options.prices.cost(&trial.usage).is_none()
+                    && (!options.prices.is_free() || trial.usage.cost_usd.is_some())
+            })
             .map(|trial| trial.task.as_str())
             .chain(
                 plan.tasks

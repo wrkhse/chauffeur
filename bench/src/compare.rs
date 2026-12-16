@@ -26,6 +26,12 @@ pub struct Prices {
 }
 
 impl Prices {
+    /// Whether all token prices were explicitly declared free.
+    #[must_use]
+    pub fn is_free(&self) -> bool {
+        self.input == Some(0.0) && self.output == Some(0.0) && self.cache == Some(0.0)
+    }
+
     /// The trial's cost: the agent's own figure, else its tokens at these
     /// prices; none when the agent reported neither, or a price its tokens
     /// need is missing (cache reads need a cache price only when there are
