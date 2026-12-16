@@ -155,6 +155,10 @@ fn signal(random: &mut Seeded, at: u64) -> Signal {
     }
 }
 
+/// The fewest times each rule must be asked over all seeds; the least asked is
+/// asked 34 times, so a generator change that starves a rule fails here.
+const MIN_ASKED: usize = 30;
+
 /// The same answer for a question wherever it is asked.
 fn answer(question: &str, signal: usize) -> Answer {
     let hash = question.bytes().fold(signal as u64, |hash, byte| {
@@ -255,8 +259,8 @@ fn the_shipped_javascript_rules_decide_as_their_json_originals() {
         .collect();
     for id in ids {
         assert!(
-            asked.get(&id).copied().unwrap_or(0) > 0,
-            "{id} was never asked: {asked:?}"
+            asked.get(&id).copied().unwrap_or(0) >= MIN_ASKED,
+            "{id} was asked fewer than {MIN_ASKED} times: {asked:?}"
         );
     }
 }

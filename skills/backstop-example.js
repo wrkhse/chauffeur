@@ -9,7 +9,8 @@ export default {
       .replace(/\\/g, "");
     const words = command
       .split(/[\s;&|()]+/)
-      .map((word) => word.replace(/^["']|["']$/g, ""))
+      // The shell drops every quote, so r''m and -""rf read as rm and -rf.
+      .map((word) => word.replace(/["']/g, ""))
       .filter(Boolean);
     const rm = words.some((word) => /(^|\/)rm$/.test(word));
     // -r, -R, -fr, or --recursive shortened as far as --r.

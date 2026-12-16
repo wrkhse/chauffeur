@@ -20,10 +20,12 @@ pub fn load(config_dir: &Path) -> Result<Backstop, String> {
     let json = config_dir.join("backstop.json");
     let js = config_dir.join("backstop.js");
 
-    if !js.exists() {
+    // A link that leads nowhere is still there: it fails to load rather than
+    // leaving backstop.json to apply.
+    if std::fs::symlink_metadata(&js).is_err() {
         return Backstop::load(&json);
     }
-    if json.exists() {
+    if std::fs::symlink_metadata(&json).is_ok() {
         return Err(format!("{} and {}: keep one", json.display(), js.display()));
     }
 
@@ -164,6 +166,10 @@ mod tests {
             ("rm -rf target/../..", "block"),
             ("r\\m -rf /srv/data", "block"),
             ("\\rm -rf /srv/data", "block"),
+            ("r''m -rf /srv/data", "block"),
+            ("rm -''rf /srv/data", "block"),
+            ("\"r\"m -\"r\"f /srv/data", "block"),
+            ("rm -rf '/work/app/target'", "pass"),
             ("rm --rec /srv/data", "block"),
             ("rm --r /srv/data", "block"),
             ("rm -f /srv/data", "pass"),
@@ -271,6 +277,17 @@ mod tests {
         }
         let dir = folder("none", &[]);
         assert_eq!(decided(&load(&dir).unwrap(), "terraform apply"), "pass");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backstop_js_link_that_leads_nowhere_is_an_error() {
+        let dir = folder("dangling", &[("backstop.json", "{}")]);
+        std::os::unix::fs::symlink(dir.join("gone.js"), dir.join("backstop.js")).unwrap();
+        assert!(load(&dir).err().unwrap().contains("keep one"));
+        std::fs::remove_file(dir.join("backstop.json")).unwrap();
+        assert!(load(&dir).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
