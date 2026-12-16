@@ -81,6 +81,27 @@ fn listing(step: &Step) -> Option<(Delivery, String, Vec<String>)> {
 }
 
 #[test]
+fn the_label_the_person_sees_names_the_offered_skills() {
+    let mut engine = engine(3);
+    let Step::Done(effects) = engine
+        .begin(&prompt("open a PR", catalog(), 4, true))
+        .unwrap()
+    else {
+        panic!("the agent's pick asks Jev nothing")
+    };
+    let label = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Context { label, .. } => Some(label.clone()),
+            _ => None,
+        })
+        .unwrap();
+
+    assert!(label.starts_with("skill suggestions: github, "), "{label}");
+    assert_eq!(label.matches(", ").count(), 2, "{label}");
+}
+
+#[test]
 fn a_prompt_lists_the_closest_three_with_their_descriptions_and_attaches_none() {
     let mut engine = engine(3);
     let (delivery, text, skills) = listing(

@@ -470,9 +470,19 @@ fn offer(
     offered: &[String],
     texts: &SkillTexts,
 ) -> Effect {
-    let items: Vec<String> = offered
+    let entries: Vec<&CatalogEntry> = offered
         .iter()
         .filter_map(|id| catalog.iter().find(|skill| skill.id == *id))
+        .collect();
+    // The label is what the person sees of a delivered message, so it names
+    // the skills; the text, which the agent reads, describes them.
+    let names = entries
+        .iter()
+        .map(|skill| skill.id.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let items: Vec<String> = entries
+        .iter()
         .map(|skill| {
             texts.offer_item.render(&[
                 ("skill", skill.id.as_str()),
@@ -497,7 +507,7 @@ fn offer(
     Effect::Context {
         agent_id: signal.agent_id.clone(),
         delivery,
-        label: texts.offer_label.as_str().to_string(),
+        label: texts.offer_label.render(&[("skills", &names)]),
         skills: Vec::new(),
         text: Some(text),
     }
