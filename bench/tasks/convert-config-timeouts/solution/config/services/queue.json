@@ -1,0 +1,10 @@
+{
+  "name": "queue",
+  "port": 8505,
+  "timeoutMs": 30000,
+  "healthcheck": {
+    "path": "/health",
+    "timeout": 3
+  },
+  "retries": 1
+}

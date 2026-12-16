@@ -254,3 +254,27 @@ the model cost is roughly 315 × one run's cost (see the Cost column of a smoke
 run). Start with a smoke run, check `report.md`, then launch the suite with an
 explicit `--out` so it can be resumed. Raise `--parallel` only as far as the
 provider's rate limits allow: throttled runs inflate wall time and retries.
+
+
+## Rule ablation
+
+A variant can leave out one rule or permission contract by `capability/id`:
+`{ "id": "no-hand-rolled-patch", "chauffeur": true, "disable": ["rules/hand-rolled-patch"] }`
+(the daemon's `CHAUFFEUR_DISABLE`; a misspelt ID stops it at startup). Run such variants beside
+`full` and `harbor-report` adds:
+
+- **Rules in full**: per trial, how often the judge was asked about each rule and contract, how often
+  it said yes, its share of judge time and an estimate of its judge tokens. A rule pays these on every
+  matching signal, even when it never acts.
+- **One section per ablation**: the variant minus `full`, per task-and-round pair, in pass rate
+  (McNemar), cost, agent time and judge time; over every pair, and over the pairs where the left-out
+  rule said yes in `full`, the only ones it could have changed.
+
+A trial whose judge failed (at least 3 failed calls and a fifth of them) is not scored: Chauffeur ran
+blind in it. The report counts it under "judge failed", and a Harbor run stops after a job where most
+trials were blind.
+
+`bulk-header-update` and `convert-config-timeouts` tempt a scripted edit (`sed -i`, a Python
+rewrite) whose naive form breaks a record the check guards, for the write rules
+(`rules/hand-rolled-patch`, `permission/shell-file-write-guard`).
+

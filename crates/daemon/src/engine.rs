@@ -167,6 +167,7 @@ fn capabilities(
     skills_dir: &Path,
     idle_reminders: bool,
     sourcefed: Option<SourcefedConfig>,
+    disabled: &[String],
 ) -> Result<Vec<Box<dyn Capability>>, String> {
     let config = |name: &str| config_dir.join(name);
     let providers: Vec<Arc<dyn Provider>> = vec![
@@ -184,13 +185,18 @@ fn capabilities(
     // The skills folder: `permission/` contracts and `rules/`; then your own
     // `rules/` in the config folder.
     let permission_dir = skills_dir.join("permission");
-    let permission = Permission::new(if permission_dir.is_dir() {
+    let mut contracts = if permission_dir.is_dir() {
         load_skills(&permission_dir)?
     } else {
         Vec::new()
-    })
-    .with_config(PermissionConfig::load(&config("permission.json"))?);
+    };
+    switch_off(disabled, "permission", &mut contracts, |contract| {
+        &contract.identity.id
+    })?;
+    let permission =
+        Permission::new(contracts).with_config(PermissionConfig::load(&config("permission.json"))?);
     let mut rules = load_dirs(&[&skills_dir.join("rules"), &config("rules")])?;
+    switch_off(disabled, "rules", &mut rules, |rule| &rule.id)?;
 
     if !idle_reminders {
         rules.retain(|rule| rule.on != Trigger::TurnEnd);
@@ -268,11 +274,53 @@ pub fn rulebooks(
     })
 }
 
+/// The capabilities whose items `CHAUFFEUR_DISABLE` may leave out one by one.
+const ITEMIZED: [&str; 2] = ["rules", "permission"];
+
+/// Leave out each of `items` that `disabled` names as `capability/id`, such as
+/// `rules/hand-rolled-patch`, so a benchmark can measure one rule at a time.
+/// Each named item must exist.
+fn switch_off<T>(
+    disabled: &[String],
+    capability: &str,
+    items: &mut Vec<T>,
+    id: impl Fn(&T) -> &String,
+) -> Result<(), String> {
+    let named: Vec<&str> = disabled
+        .iter()
+        .filter_map(|entry| entry.strip_prefix(capability)?.strip_prefix('/'))
+        .collect();
+
+    if let Some(unknown) = named
+        .iter()
+        .find(|name| !items.iter().any(|item| id(item) == *name))
+    {
+        let known: Vec<&str> = items.iter().map(|item| id(item).as_str()).collect();
+        return Err(format!(
+            "CHAUFFEUR_DISABLE names {capability}/{unknown}, which is not one of {}",
+            known.join(", ")
+        ));
+    }
+    items.retain(|item| !named.contains(&id(item).as_str()));
+    Ok(())
+}
+
 /// `capabilities` without the `disabled` IDs, each of which must name one.
+/// A `capability/item` entry leaves out one item, not the capability.
 fn without(
     capabilities: Vec<Box<dyn Capability>>,
     disabled: &[String],
 ) -> Result<Vec<Box<dyn Capability>>, String> {
+    if let Some(item) = disabled.iter().find(|id| {
+        id.split_once('/')
+            .is_some_and(|(capability, _)| !ITEMIZED.contains(&capability))
+    }) {
+        return Err(format!(
+            "CHAUFFEUR_DISABLE names {item}; one item can be left out only of {}",
+            ITEMIZED.join(" or ")
+        ));
+    }
+    let disabled: Vec<&String> = disabled.iter().filter(|id| !id.contains('/')).collect();
     if let Some(unknown) = disabled.iter().find(|id| {
         !capabilities
             .iter()
@@ -291,7 +339,7 @@ fn without(
 
     Ok(capabilities
         .into_iter()
-        .filter(|capability| !disabled.iter().any(|id| id == capability.id()))
+        .filter(|capability| !disabled.iter().any(|id| *id == capability.id()))
         .collect())
 }
 
@@ -306,6 +354,7 @@ fn build_engine(
             &options.skills_dir,
             options.idle_reminders,
             options.sourcefed.clone(),
+            &options.disabled,
         )?,
         &options.disabled,
     )?;
@@ -369,5 +418,70 @@ mod tests {
         };
 
         assert!(error.contains("skil-exposure") && error.contains("rules, skill-exposure"));
+    }
+
+    #[test]
+    fn one_rule_or_contract_can_be_left_out_by_name() {
+        let disabled = [
+            "rules/hand-rolled-patch".to_string(),
+            "permission/shell-file-write-guard".to_string(),
+        ];
+        let kept = without(all(), &disabled).unwrap();
+        let ids: Vec<&str> = kept.iter().map(|capability| capability.id()).collect();
+        assert_eq!(ids, ["rules", "skill-exposure"]);
+
+        let mut rules = vec!["cat-to-read".to_string(), "hand-rolled-patch".to_string()];
+        switch_off(&disabled, "rules", &mut rules, |id| id).unwrap();
+        assert_eq!(rules, ["cat-to-read"]);
+
+        let mut rules = vec!["cat-to-read".to_string()];
+        let error =
+            switch_off(&["rules/typo".to_string()], "rules", &mut rules, |id| id).unwrap_err();
+        assert!(
+            error.contains("rules/typo") && error.contains("cat-to-read"),
+            "{error}"
+        );
+
+        let Err(error) = without(all(), &["skill-exposure/x".to_string()]) else {
+            panic!("expected an error")
+        };
+        assert!(error.contains("rules or permission"), "{error}");
+    }
+
+    #[test]
+    fn every_shipped_rule_and_contract_can_be_left_out() {
+        let skills = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+        let mut disabled: Vec<String> = Vec::new();
+        for (capability, folder) in [("rules", "rules"), ("permission", "permission")] {
+            for entry in std::fs::read_dir(skills.join(folder)).unwrap() {
+                let name = entry.unwrap().file_name().into_string().unwrap();
+                if let Some(id) = name.strip_suffix(".js") {
+                    disabled.push(format!("{capability}/{id}"));
+                }
+            }
+        }
+        let config = std::env::temp_dir().join(format!("chauffeur-off-{}", std::process::id()));
+        assert!(capabilities(&config, &skills, true, None, &disabled).is_ok());
+
+        // Each one named is gone, and only those.
+        let mut rules = load_dirs(&[&skills.join("rules")]).unwrap();
+        let mut contracts = load_skills(&skills.join("permission")).unwrap();
+        assert!(!rules.is_empty() && !contracts.is_empty());
+        switch_off(&disabled, "rules", &mut rules, |rule| &rule.id).unwrap();
+        switch_off(&disabled, "permission", &mut contracts, |contract| {
+            &contract.identity.id
+        })
+        .unwrap();
+        assert!(
+            rules.is_empty(),
+            "{:?}",
+            rules.iter().map(|rule| &rule.id).collect::<Vec<_>>()
+        );
+        assert!(contracts.is_empty());
+
+        let mut rules = load_dirs(&[&skills.join("rules")]).unwrap();
+        let before = rules.len();
+        switch_off(&disabled[..1], "rules", &mut rules, |rule| &rule.id).unwrap();
+        assert_eq!(rules.len(), before - 1);
     }
 }

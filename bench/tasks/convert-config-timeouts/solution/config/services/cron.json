@@ -1,0 +1,10 @@
+{
+  "name": "cron",
+  "port": 8235,
+  "timeoutMs": 120000,
+  "healthcheck": {
+    "path": "/health",
+    "timeout": 5
+  },
+  "retries": 0
+}

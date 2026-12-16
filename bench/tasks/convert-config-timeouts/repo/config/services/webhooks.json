@@ -1,0 +1,10 @@
+{
+  "name": "webhooks",
+  "port": 4019,
+  "timeout": 45,
+  "healthcheck": {
+    "path": "/health",
+    "timeout": 3
+  },
+  "retries": 0
+}

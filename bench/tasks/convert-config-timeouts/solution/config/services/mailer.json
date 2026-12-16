@@ -1,0 +1,10 @@
+{
+  "name": "mailer",
+  "port": 3254,
+  "timeoutMs": 5000,
+  "healthcheck": {
+    "path": "/health",
+    "timeout": 3
+  },
+  "retries": 1
+}

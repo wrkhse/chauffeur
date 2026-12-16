@@ -3,6 +3,8 @@
 //! repo and stubs, a test script that overlays `hidden/` and runs the check, and
 //! the solution as `solve.sh`), so Harbor runs each trial in its own container.
 
+use crate::audit::ChauffeurMetrics;
+use crate::stats::to_f64;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -238,6 +240,29 @@ pub struct Trial {
     pub usage: Usage,
     /// Seconds from the agent's start to its end.
     pub agent_seconds: Option<f64>,
+    /// What Chauffeur did, from the trial's `agent/chauffeur/audit.jsonl`;
+    /// none for a run without Chauffeur.
+    pub chauffeur: Option<ChauffeurMetrics>,
+}
+
+/// A trial is judged blind once this many judge calls failed, and at least
+/// `JUDGE_FAILED_SHARE` of them.
+const JUDGE_FAILED_CALLS: u64 = 3;
+const JUDGE_FAILED_SHARE: f64 = 0.2;
+
+impl Trial {
+    /// Whether Chauffeur's judge failed in this trial, or its audit log could
+    /// not be read whole to tell: either way the trial cannot show what its
+    /// rules, contracts and exposure did, so it counts as neither a pass nor a
+    /// failure.
+    #[must_use]
+    pub fn judge_failed(&self) -> bool {
+        self.chauffeur.as_ref().is_some_and(|metrics| {
+            metrics.incomplete
+                || (metrics.jev_errors >= JUDGE_FAILED_CALLS
+                    && to_f64(metrics.jev_errors) >= JUDGE_FAILED_SHARE * to_f64(metrics.jev_calls))
+        })
+    }
 }
 
 /// A trial's model usage; each field is missing when the agent did not report it.
@@ -375,8 +400,23 @@ pub fn read_job(job: &Path) -> Result<Vec<Trial>, String> {
             .unwrap_or(&raw.task_name)
             .to_string();
 
+        let audit = folder.join("agent/chauffeur/audit.jsonl");
+        let chauffeur = read_audit(&audit).or_else(|| {
+            ran_chauffeur(&folder).then(|| {
+                eprintln!(
+                    "chauffeur-bench: {} is missing; its trial is not scored",
+                    audit.display()
+                );
+                ChauffeurMetrics {
+                    incomplete: true,
+                    ..ChauffeurMetrics::default()
+                }
+            })
+        });
+
         trials.push(Trial {
             task,
+            chauffeur,
             reward: raw
                 .verifier_result
                 .and_then(|verifier| verifier.rewards)
@@ -403,6 +443,55 @@ pub fn read_job(job: &Path) -> Result<Vec<Trial>, String> {
     trials.sort_by(|a, b| a.task.cmp(&b.task));
 
     Ok(trials)
+}
+
+/// The most of a trial's audit log that is read; a longer log is read up to
+/// here, and its tail is left out of the trial's metrics.
+const MAX_AUDIT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Whether the trial's agent loaded Chauffeur: Harbor's `config.json` for it
+/// gives the agent a `tarball`. Plain OpenCode has none.
+fn ran_chauffeur(folder: &Path) -> bool {
+    std::fs::read_to_string(folder.join("config.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .is_some_and(|config| !config["agent"]["kwargs"]["tarball"].is_null())
+}
+
+/// A trial's Chauffeur metrics, from the first [`MAX_AUDIT_BYTES`] of its
+/// audit log; none when it has no log. A log that cannot be read, or is
+/// longer, marks the metrics incomplete, with a warning, rather than failing
+/// the report: the trial is then not scored.
+fn read_audit(path: &Path) -> Option<ChauffeurMetrics> {
+    use std::io::Read as _;
+
+    if !path.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    let read = std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_AUDIT_BYTES + 1).read_to_end(&mut bytes));
+    if let Err(error) = read {
+        eprintln!(
+            "chauffeur-bench: read {}: {error}; its trial is not scored",
+            path.display()
+        );
+        return Some(ChauffeurMetrics {
+            incomplete: true,
+            ..ChauffeurMetrics::default()
+        });
+    }
+    let over = bytes.len() as u64 > MAX_AUDIT_BYTES;
+    bytes.truncate(usize::try_from(MAX_AUDIT_BYTES).unwrap_or(usize::MAX));
+    let mut metrics = crate::audit::parse(&String::from_utf8_lossy(&bytes));
+    if over {
+        eprintln!(
+            "chauffeur-bench: {} is over {MAX_AUDIT_BYTES} bytes; its trial is not scored",
+            path.display()
+        );
+        metrics.incomplete = true;
+    }
+    Some(metrics)
 }
 
 /// Seconds since the Unix epoch of a UTC timestamp as Harbor writes it,
@@ -525,6 +614,7 @@ mod tests {
             exception: exception.map(str::to_string),
             usage: Usage::default(),
             agent_seconds: None,
+            chauffeur: None,
         }]
     }
 

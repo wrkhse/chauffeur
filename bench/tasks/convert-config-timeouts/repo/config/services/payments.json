@@ -1,0 +1,10 @@
+{
+  "name": "payments",
+  "port": 4113,
+  "timeout": 10,
+  "healthcheck": {
+    "path": "/health",
+    "timeout": 1
+  },
+  "retries": 1
+}

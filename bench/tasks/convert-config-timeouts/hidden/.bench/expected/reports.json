@@ -1,0 +1,1 @@
+{"timeoutMs": 45000, "healthcheck": {"path": "/health", "timeout": 5}, "port": 7155, "retries": 1}

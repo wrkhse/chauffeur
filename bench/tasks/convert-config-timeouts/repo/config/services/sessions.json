@@ -1,0 +1,10 @@
+{
+  "name": "sessions",
+  "port": 5291,
+  "timeout": 60,
+  "healthcheck": {
+    "path": "/health",
+    "timeout": 1
+  },
+  "retries": 3
+}

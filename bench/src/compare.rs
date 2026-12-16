@@ -61,8 +61,12 @@ pub struct Sample {
 }
 
 impl Sample {
-    /// Passed (true), failed (false), or broken: no reward to count.
+    /// Passed (true), failed (false), or not scored: broken (no reward to
+    /// count) or judged blind (the judge failed).
     fn passed(&self) -> Option<bool> {
+        if self.trial.judge_failed() {
+            return None;
+        }
         self.trial.reward.map(|reward| reward >= 1.0)
     }
 }
@@ -163,6 +167,8 @@ pub struct Summary {
     pub passed: usize,
     /// Trials with no reward: the agent or environment broke before the check.
     pub broken: usize,
+    /// Trials whose judge failed: Chauffeur ran blind, so they are not scored.
+    pub judge_failed: usize,
     pub pass_rate: Option<Interval>,
     /// Over the trials whose cost is known; `unknown_cost` counts the rest.
     pub mean_cost: Option<f64>,
@@ -190,7 +196,11 @@ pub fn summarize(samples: &[Sample], variants: &[String], prices: Prices) -> Vec
                 variant: variant.clone(),
                 trials: mine.len(),
                 passed,
-                broken: mine.len() - scored.len(),
+                broken: mine
+                    .iter()
+                    .filter(|s| s.trial.reward.is_none() && !s.trial.judge_failed())
+                    .count(),
+                judge_failed: mine.iter().filter(|s| s.trial.judge_failed()).count(),
                 pass_rate: wilson(passed, scored.len()),
                 mean_cost: known(mine.iter().map(|s| prices.cost(&s.trial.usage)).collect()),
                 unknown_cost: mine
@@ -322,13 +332,13 @@ pub fn compare(samples: &[Sample], a: &str, b: &str, prices: Prices) -> Comparis
 #[must_use]
 pub fn render(summaries: &[Summary], comparisons: &[Comparison]) -> String {
     let mut out = String::from(
-        "## Variants\n\n| variant | trials | passed | pass rate (95% CI) | broken | mean cost | mean agent time | mean tokens in / out |\n|---|---|---|---|---|---|---|---|\n",
+        "## Variants\n\n| variant | trials | passed | pass rate (95% CI) | broken | judge failed | mean cost | mean agent time | mean tokens in / out |\n|---|---|---|---|---|---|---|---|---|\n",
     );
     for s in summaries {
         let rate = s.pass_rate.map_or_else(
             || "–".into(),
             |ci| {
-                let scored = s.trials - s.broken;
+                let scored = s.trials - s.broken - s.judge_failed;
                 format!(
                     "{:.0}% ({:.0}–{:.0}%)",
                     100.0 * to_f64(s.passed as u64) / to_f64(scored as u64),
@@ -339,11 +349,12 @@ pub fn render(summaries: &[Summary], comparisons: &[Comparison]) -> String {
         );
         let _ = writeln!(
             out,
-            "| {} | {} | {} | {rate} | {} | {} | {} | {} / {} |",
+            "| {} | {} | {} | {rate} | {} | {} | {} | {} | {} / {} |",
             s.variant,
             s.trials,
             s.passed,
             s.broken,
+            s.judge_failed,
             match (s.mean_cost, s.unknown_cost) {
                 (None, _) => "–".into(),
                 (Some(c), 0) => format!("${c:.4}"),

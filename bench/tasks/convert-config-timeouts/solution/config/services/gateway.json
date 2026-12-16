@@ -1,0 +1,10 @@
+{
+  "name": "gateway",
+  "port": 7285,
+  "timeoutMs": 30000,
+  "healthcheck": {
+    "path": "/health",
+    "timeout": 2
+  },
+  "retries": 1
+}

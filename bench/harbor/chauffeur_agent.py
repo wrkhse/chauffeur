@@ -12,7 +12,8 @@ so Harbor copies it out with the trial.
 
 Agent kwargs (`--ak`):
   tarball   host path of the release tarball; omit for plain OpenCode
-  disable   comma-separated capabilities to leave out (CHAUFFEUR_DISABLE)
+  disable   comma-separated capabilities, or capability/item such as
+            rules/hand-rolled-patch, to leave out (CHAUFFEUR_DISABLE)
   chauffeur_config  host folder of Chauffeur config overrides for this variant
   daemon_env        JSON object of extra environment for the daemon: the
                     Chauffeur settings in agent_env.SETTINGS, RUST_LOG and
@@ -43,7 +44,7 @@ HEALTH_WAIT_SECONDS = 30
 
 class ChauffeurOpenCodeOptions(OpenCodeV2Options):
     tarball: str | None = Field(default=None, description="Host path of the Chauffeur release tarball; omit for plain OpenCode.")
-    disable: str = Field(default="", description="Capabilities to leave out, comma-separated.")
+    disable: str = Field(default="", description="Capabilities, or capability/item such as rules/hand-rolled-patch, to leave out, comma-separated.")
     chauffeur_config: str | None = Field(default=None, description="Host folder of Chauffeur config overrides.")
     daemon_env: str | dict[str, str] | None = Field(default=None, description="Extra daemon environment, as a JSON object.")
 

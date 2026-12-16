@@ -1,0 +1,10 @@
+{
+  "name": "uploads",
+  "port": 8185,
+  "timeoutMs": 10000,
+  "healthcheck": {
+    "path": "/health",
+    "timeout": 2
+  },
+  "retries": 3
+}

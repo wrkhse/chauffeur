@@ -2,6 +2,7 @@
 //! interleaving the variants, with a cost estimate before anything runs and a
 //! spending cap checked before each job; then the paired report.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -47,6 +48,10 @@ pub struct Plan {
     /// Why the run stopped early, if it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<String>,
+    /// What each Chauffeur variant leaves out, by variant: capabilities
+    /// (`rules`), or single rules and contracts (`rules/<id>`, `permission/<id>`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub left_out: BTreeMap<String, Vec<String>>,
 }
 
 /// One finished Harbor job: one variant, one round, every task.
@@ -207,6 +212,15 @@ pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
         trials: options.trials,
         jobs: Vec::new(),
         stopped: None,
+        left_out: variants
+            .iter()
+            .filter_map(|variant| match &variant.setup {
+                Setup::Chauffeur { disable } => {
+                    (!disable.is_empty()).then(|| (variant.id.clone(), disable.clone()))
+                }
+                Setup::Base => None,
+            })
+            .collect(),
     };
     let estimate = options
         .estimate_from
@@ -316,6 +330,16 @@ pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
             plan.stopped = Some(format!(
                 "{name}: no cost for {} (no trial, no cost or tokens reported, or a --price-* missing), so the ${cap:.2} cap cannot be held; ${spent:.2} known spent",
                 unknown.join(", ")
+            ));
+            break;
+        }
+        // A judge that fails leaves Chauffeur blind: every trial after it
+        // would spend and measure nothing.
+        let blind = trials.iter().filter(|trial| trial.judge_failed()).count();
+        if blind * 2 > trials.len() {
+            plan.stopped = Some(format!(
+                "{name}: Chauffeur's judge failed in {blind} of {} trials (see each trial's agent/chauffeur/audit.jsonl); ${spent:.2} spent",
+                trials.len()
             ));
             break;
         }
@@ -520,6 +544,7 @@ pub fn report(
         &compare::summarize(&samples, &plan.variants, prices),
         &comparisons,
     ));
+    text.push_str(&crate::rules_report::render(&samples, &plan, prices));
     let out = dir.join("report.md");
     std::fs::write(&out, text).map_err(|error| format!("write {}: {error}", out.display()))?;
 

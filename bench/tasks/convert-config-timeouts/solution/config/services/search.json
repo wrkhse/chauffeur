@@ -1,0 +1,10 @@
+{
+  "name": "search",
+  "port": 7786,
+  "timeoutMs": 60000,
+  "healthcheck": {
+    "path": "/health",
+    "timeout": 5
+  },
+  "retries": 0
+}
