@@ -129,13 +129,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      PRIMARY_MODEL: opencode-go/muse-ember-1.1-free
-      REVIEW_FALLBACK_MODEL: opencode-go/glm-5.3-flash
+      PRIMARY_MODEL: opencode-go/subq-savant-1.4-free
+      REVIEW_FALLBACK_MODEL: opencode-go/deepseek-v4.1-flash
       REVIEW_TIMEOUT_SEC: 420
       # Nobody answers prompts in CI, so nothing may ask. The reviewer only
       # reads files in the checkout: no shell, no edits, no web.
       OPENCODE_CONFIG_CONTENT: >-
-        {"small_model":"opencode-go/muse-ember-1.1-free",
+        {"small_model":"opencode-go/subq-savant-1.4-free",
         "agents":{"build":{"steps":150}},
         "permission":{"read":"allow","bash":"deny","edit":"deny",
         "external_directory":"deny","webfetch":"deny","websearch":"deny",
