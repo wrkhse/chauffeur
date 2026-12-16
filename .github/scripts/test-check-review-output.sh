@@ -109,10 +109,12 @@ grep -qxF 'Review error kinds: provider/-=1' "$tmp/error.out" || {
 printf '%s\n' \
   '{"type":"error","error":{"type":"provider.auth","status":401,"message":"SECRET_ERROR_TEXT_LEAK"}}' \
   '{"type":"error","error":{"type":"bad kind <x>","status":500,"message":"SECRET_ERROR_TEXT_LEAK"}}' \
+  '{"type":"error","error":{"type":"provider.auth","status":"401\nINJECTED","message":"SECRET_ERROR_TEXT_LEAK"}}' \
+  '{"type":"error","error":{"type":"provider.auth","status":"401\n","message":"SECRET_ERROR_TEXT_LEAK"}}' \
   > "$tmp/provider.jsonl"
 expect_failure provider "$tmp/provider.jsonl" 0 \
-  '::error title=review_error_event::review reported 2 error event(s) for opencode/test-model'
-grep -qxF 'Review error kinds: other=1 provider.auth/401=1' "$tmp/provider.out" || {
+  '::error title=review_error_event::review reported 4 error event(s) for opencode/test-model'
+grep -qxF 'Review error kinds: other=3 provider.auth/401=1' "$tmp/provider.out" || {
   printf 'FAIL: error kinds did not name the provider error and hide the hostile one\n' >&2
   cat "$tmp/provider.out" >&2
   exit 1

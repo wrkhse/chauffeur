@@ -29,8 +29,10 @@ telemetry() {
     "$(jq -sr 'group_by(.type) | map("\(.[0].type)=\(length)") | join(" ")' "$events")"
   printf 'Review tool kinds: %s\n' \
     "$(jq -sr '[.[] | select(.type == "tool_use") | .part.tool] | map(select(. != null)) | map(if (type == "string" and length <= 40 and test("^[A-Za-z0-9_.-]+$")) then . else "other" end) | group_by(.) | map("\(.[0])=\(length)") | join(" ")' "$events")"
-  printf 'Review error kinds: %s\n' \
-    "$(jq -sr '[.[] | select(.type == "error") | "\(.error.type // .part.name // "unknown")/\(.error.status // .part.status // "-")"] | map(if test("^[A-Za-z0-9_.-]{1,60}/[0-9-]{1,3}$") then . else "other" end) | group_by(.) | map("\(.[0])=\(length)") | join(" ")' "$events")"
+  # Held in a variable: bash 3.2 (macOS) misparses this filter's quotes
+  # inside "$(...)". \A and \z, unlike ^ and $, refuse a trailing newline.
+  local kinds='[.[] | select(.type == "error") | "\(.error.type // .part.name // "unknown")/\(.error.status // .part.status // "-")"] | map(if test("\\A[A-Za-z0-9_.-]{1,60}/[0-9-]{1,3}\\z") then . else "other" end) | group_by(.) | map("\(.[0])=\(length)") | join(" ")'
+  printf 'Review error kinds: %s\n' "$(jq -sr "$kinds" "$events")"
   printf 'Review step timings ms: %s\n' \
     "$(jq -sr '[.[] | select(.type == "step_finish") | ((.part.time.end // 0) - (.part.time.start // 0))] | add // 0' "$events")"
   printf 'Review token totals: %s\n' \
