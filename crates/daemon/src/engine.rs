@@ -462,5 +462,26 @@ mod tests {
         }
         let config = std::env::temp_dir().join(format!("chauffeur-off-{}", std::process::id()));
         assert!(capabilities(&config, &skills, true, None, &disabled).is_ok());
+
+        // Each one named is gone, and only those.
+        let mut rules = load_dirs(&[&skills.join("rules")]).unwrap();
+        let mut contracts = load_skills(&skills.join("permission")).unwrap();
+        assert!(!rules.is_empty() && !contracts.is_empty());
+        switch_off(&disabled, "rules", &mut rules, |rule| &rule.id).unwrap();
+        switch_off(&disabled, "permission", &mut contracts, |contract| {
+            &contract.identity.id
+        })
+        .unwrap();
+        assert!(
+            rules.is_empty(),
+            "{:?}",
+            rules.iter().map(|rule| &rule.id).collect::<Vec<_>>()
+        );
+        assert!(contracts.is_empty());
+
+        let mut rules = load_dirs(&[&skills.join("rules")]).unwrap();
+        let before = rules.len();
+        switch_off(&disabled[..1], "rules", &mut rules, |rule| &rule.id).unwrap();
+        assert_eq!(rules.len(), before - 1);
     }
 }

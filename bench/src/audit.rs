@@ -38,6 +38,10 @@ pub struct ChauffeurMetrics {
     /// `rules/<id>` or `permission/<id>`.
     #[serde(default)]
     pub rules: BTreeMap<String, RuleMetrics>,
+    /// The log could not be read whole (unreadable, or longer than the bench
+    /// reads), so whether the judge worked is unknown.
+    #[serde(default)]
+    pub incomplete: bool,
 }
 
 /// What one rule or contract cost and did in a run.

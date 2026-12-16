@@ -251,14 +251,16 @@ const JUDGE_FAILED_CALLS: u64 = 3;
 const JUDGE_FAILED_SHARE: f64 = 0.2;
 
 impl Trial {
-    /// Whether Chauffeur's judge failed in this trial, so its rules, contracts
-    /// and exposure never ran: such a trial measures nothing about them, and
-    /// counts as neither a pass nor a failure.
+    /// Whether Chauffeur's judge failed in this trial, or its audit log could
+    /// not be read whole to tell: either way the trial cannot show what its
+    /// rules, contracts and exposure did, so it counts as neither a pass nor a
+    /// failure.
     #[must_use]
     pub fn judge_failed(&self) -> bool {
         self.chauffeur.as_ref().is_some_and(|metrics| {
-            metrics.jev_errors >= JUDGE_FAILED_CALLS
-                && to_f64(metrics.jev_errors) >= JUDGE_FAILED_SHARE * to_f64(metrics.jev_calls)
+            metrics.incomplete
+                || (metrics.jev_errors >= JUDGE_FAILED_CALLS
+                    && to_f64(metrics.jev_errors) >= JUDGE_FAILED_SHARE * to_f64(metrics.jev_calls))
         })
     }
 }
@@ -436,8 +438,9 @@ pub fn read_job(job: &Path) -> Result<Vec<Trial>, String> {
 const MAX_AUDIT_BYTES: u64 = 64 * 1024 * 1024;
 
 /// A trial's Chauffeur metrics, from the first [`MAX_AUDIT_BYTES`] of its
-/// audit log; none when it has no log. A log that cannot be read leaves the
-/// trial without metrics, with a warning, rather than failing the report.
+/// audit log; none when it has no log. A log that cannot be read, or is
+/// longer, marks the metrics incomplete, with a warning, rather than failing
+/// the report: the trial is then not scored.
 fn read_audit(path: &Path) -> Option<ChauffeurMetrics> {
     use std::io::Read as _;
 
@@ -449,18 +452,23 @@ fn read_audit(path: &Path) -> Option<ChauffeurMetrics> {
         .and_then(|file| file.take(MAX_AUDIT_BYTES).read_to_end(&mut bytes));
     if let Err(error) = read {
         eprintln!(
-            "chauffeur-bench: read {}: {error}; its trial has no Chauffeur metrics",
+            "chauffeur-bench: read {}: {error}; its trial is not scored",
             path.display()
         );
-        return None;
+        return Some(ChauffeurMetrics {
+            incomplete: true,
+            ..ChauffeurMetrics::default()
+        });
     }
+    let mut metrics = crate::audit::parse(&String::from_utf8_lossy(&bytes));
     if bytes.len() as u64 == MAX_AUDIT_BYTES {
         eprintln!(
-            "chauffeur-bench: {} is over {MAX_AUDIT_BYTES} bytes; only its start is counted",
+            "chauffeur-bench: {} is over {MAX_AUDIT_BYTES} bytes; its trial is not scored",
             path.display()
         );
+        metrics.incomplete = true;
     }
-    Some(crate::audit::parse(&String::from_utf8_lossy(&bytes)))
+    Some(metrics)
 }
 
 /// Seconds since the Unix epoch of a UTC timestamp as Harbor writes it,
