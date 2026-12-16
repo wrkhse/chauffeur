@@ -263,8 +263,8 @@ impl Comparison {
 /// Pair `b`'s trials with `a`'s by task and round.
 #[must_use]
 pub fn compare(samples: &[Sample], a: &str, b: &str, prices: Prices) -> Comparison {
-    // A second trial of one task in one round is left out of the pairs, as
-    // Harbor runs each once; the first is kept.
+    // Harbor runs each task once per round, and the report refuses a
+    // second; given one anyway, the first is kept.
     let index = |variant: &str| -> BTreeMap<(String, usize), &Sample> {
         let mut index = BTreeMap::new();
         for s in samples.iter().filter(|s| s.variant == variant) {

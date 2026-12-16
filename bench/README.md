@@ -90,6 +90,10 @@ and `FASTINO_*` from Harbor's own environment for the judges, so no secret goes
 on a command line; Harbor passes the model's own key. Harbor has no
 `opencode-go` provider, so for those models `harbor-run` passes
 `--api-key-name OPENCODE_API_KEY` and Harbor reads the key from its environment.
+A variant's `env` goes on Harbor's command line, so it may hold only the names in
+`harbor_run::VARIANT_ENV`: `CHAUFFEUR_HOST_SKILLS`, the judge, ranking,
+embeddings and idle-steering settings, `RUST_LOG` and `RUST_BACKTRACE`. None is
+a secret; any other name stops the run before it starts.
 A free model (Muse Ember) reports no cost: give `--price-in 0 --price-out 0` to
 declare it free, else its trials' cost is unknown and the run stops after the
 first job.

@@ -465,7 +465,7 @@ fn a_round_stopped_partway_is_not_counted_as_run() {
 }
 
 #[test]
-fn a_variant_env_that_looks_like_a_credential_is_refused() {
+fn a_variant_may_set_only_the_listed_env() {
     let variant = |name: &str| chauffeur_bench::inputs::Variant {
         env: [(name.to_string(), "x".to_string())].into(),
         ..chauffeur_bench::inputs::Variant::base("v")
@@ -475,23 +475,79 @@ fn a_variant_env_that_looks_like_a_credential_is_refused() {
         "TYPESAFE_API_KEY",
         "OPENAI_API_KEY",
         "GH_TOKEN",
-        "my_secret",
-        "DB_PASSWORD",
-        "SSH_PASSPHRASE",
-        "GOOGLE_CREDENTIALS",
-        "BEARER",
-        "HTTP_AUTH",
+        "FOO",
+        "MY_API",
+        "CHAUFFEUR_STATE_DIR",
+        "CHAUFFEUR_DAEMON_TOKEN",
+        "chauffeur_judge",
     ] {
         assert_eq!(
-            harbor_run::secret_env(&[variant(name)]),
+            harbor_run::unlisted_env(&[variant(name)]),
             Some(("v".into(), name.into())),
             "{name}"
         );
     }
-    assert_eq!(
-        harbor_run::secret_env(&[variant("CHAUFFEUR_HOST_SKILLS")]),
-        None
+    for name in harbor_run::VARIANT_ENV {
+        assert_eq!(harbor_run::unlisted_env(&[variant(name)]), None, "{name}");
+    }
+}
+
+#[test]
+fn the_variant_env_list_matches_the_harbor_agents() {
+    let harbor = Path::new(env!("CARGO_MANIFEST_DIR")).join("harbor");
+    let output = std::process::Command::new("python3")
+        .args([
+            "-c",
+            "import agent_env; print(chr(10).join(agent_env.SETTINGS + agent_env.RUST_ENV))",
+        ])
+        .current_dir(&harbor)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .output()
+        .expect("python3 runs");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
     );
+    let mut python: Vec<String> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .chain(harbor_run::PLUGIN_ENV.map(str::to_string))
+        .collect();
+    let mut rust: Vec<String> = harbor_run::VARIANT_ENV
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect();
+    python.sort();
+    rust.sort();
+    assert_eq!(rust, python);
+}
+
+#[test]
+fn a_second_trial_of_one_task_in_a_round_fails_the_report() {
+    let dir = scratch("harbor-duplicate");
+    let plan = Plan {
+        model: "m".into(),
+        tasks: vec!["a".into()],
+        variants: vec!["base".into()],
+        trials: 1,
+        jobs: harbor_run::schedule(&["base".into()], 1),
+        stopped: None,
+    };
+    std::fs::write(dir.join("plan.json"), serde_json::to_string(&plan).unwrap()).unwrap();
+    let name = &plan.jobs[0].name;
+    write_job(&dir, name, &[("a", 1.0, 0.01)]);
+    let job = dir.join("jobs").join(name);
+    std::fs::create_dir_all(job.join("a__y")).unwrap();
+    std::fs::copy(job.join("a__x/result.json"), job.join("a__y/result.json")).unwrap();
+
+    let error = harbor_run::report(&dir, None, Prices::default()).unwrap_err();
+    assert!(
+        error.contains("two trials of a for base round 0"),
+        "{error}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
