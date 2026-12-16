@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
-use crate::backstop::Backstop;
+use crate::backstop::{Backstop, Stop};
 use crate::capability::{Capability, Inference, PipeStep, Plan, Round, RunId};
 use crate::effect::{Effect, PermissionDecision};
 use crate::judge::{Docket, Judge, Routes, SYSTEM_ONE, SYSTEM_TWO, SystemOneJudge, SystemTwoJudge};
@@ -388,8 +388,21 @@ impl Engine {
 
         self.record(signal);
 
-        // Irreversible harm is vetoed before any capability or model call.
-        if let Some(pattern) = self.backstop.veto(signal) {
+        // Irreversible harm is vetoed before any capability or model call, and
+        // a request you chose to confirm yourself asks, whatever a contract says.
+        if let Some(stop) = self.backstop.stop(signal) {
+            let (decision, pattern, message) = match stop {
+                Stop::Block(pattern) => (
+                    PermissionDecision::Deny,
+                    pattern,
+                    self.backstop.blocked_message(pattern),
+                ),
+                Stop::Confirm(pattern) => (
+                    PermissionDecision::Ask,
+                    pattern,
+                    self.backstop.confirm_message(pattern),
+                ),
+            };
             trace.veto = Some(pattern.to_string());
             self.trace = trace;
 
@@ -397,23 +410,8 @@ impl Engine {
                 id,
                 Step::Done(vec![Effect::Permission {
                     agent_id: signal.agent_id.clone(),
-                    decision: PermissionDecision::Deny,
-                    message: Some(self.backstop.blocked_message(pattern)),
-                }]),
-            ));
-        }
-
-        // A request you chose to confirm yourself asks, whatever a contract says.
-        if let Some(pattern) = self.backstop.confirm(signal) {
-            trace.veto = Some(pattern.to_string());
-            self.trace = trace;
-
-            return Ok((
-                id,
-                Step::Done(vec![Effect::Permission {
-                    agent_id: signal.agent_id.clone(),
-                    decision: PermissionDecision::Ask,
-                    message: Some(self.backstop.confirm_message(pattern)),
+                    decision,
+                    message: Some(message),
                 }]),
             ));
         }

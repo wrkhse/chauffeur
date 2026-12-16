@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 chauffeur-core = { workspace = true }
+chauffeur-script = { workspace = true }
 chauffeur-judge-jev = { workspace = true }
 chauffeur-judge-facts = { workspace = true }
 chauffeur-judge-subq = { workspace = true }

@@ -110,7 +110,10 @@ failed step, so retrying could repeat it." The **safety backstop** is the only
 other deterministic gate: a last-resort veto on irreversible harm. The engine
 checks every permission request's action, resources, and stated reason against
 shipped patterns in `skills/safety/backstop.json` (compiled into the binary)
-and optional `$CHAUFFEUR_CONFIG_DIR/backstop.json` patterns. The config adds by
+and optional `$CHAUFFEUR_CONFIG_DIR/backstop.json` patterns, or `backstop.js`,
+whose `check(facts)` may block or confirm a request in code after the
+patterns (the daemon runs it in QuickJS; core only holds the hook, so its
+wasm build stays script-free; a failing check asks the user). The config adds by
 default or replaces shipped patterns with `"replace": true`. Shell permission
 requests also ask Jev about irreversible harm; a confident yes denies the call
 and adds its command to `$CHAUFFEUR_STATE_DIR/learned-backstop.json` immediately.

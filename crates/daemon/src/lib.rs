@@ -1,6 +1,7 @@
 //! Thin HTTP host for the Chauffeur engine.
 
 mod audit;
+mod backstop;
 mod engine;
 mod escalation;
 mod judge;
