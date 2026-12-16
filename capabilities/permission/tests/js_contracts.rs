@@ -80,6 +80,21 @@ fn shell(command: &str) -> Signal {
 
 /// The host's answer, and whether the guard's question was asked.
 fn run(skill: Skill, command: &str) -> (Option<PermissionDecision>, bool) {
+    run_contract(skill, "shell-file-write-guard", command)
+}
+
+/// A shipped contract, as it is loaded.
+fn shipped(id: &str) -> Skill {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/permission");
+    load_skills(&folder)
+        .unwrap()
+        .into_iter()
+        .find(|skill| skill.identity.id == id)
+        .unwrap()
+}
+
+/// The host's answer, and whether contract `id`'s question was asked.
+fn run_contract(skill: Skill, id: &str, command: &str) -> (Option<PermissionDecision>, bool) {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let capabilities: Vec<Box<dyn Capability>> = vec![Box::new(Permission::new(vec![skill]))];
     let mut engine = Engine::new(Box::new(Recording(Arc::clone(&asked))), capabilities).unwrap();
@@ -88,13 +103,225 @@ fn run(skill: Skill, command: &str) -> (Option<PermissionDecision>, bool) {
         Effect::Permission { decision, .. } => Some(*decision),
         _ => None,
     });
-    let asked = asked
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|id| id.contains("shell-file-write-guard"));
+    let asked = asked.lock().unwrap().iter().any(|asked| asked.contains(id));
 
     (decision, asked)
+}
+
+const DENIED: (Option<PermissionDecision>, bool) = (Some(PermissionDecision::Deny), false);
+const LEFT: (Option<PermissionDecision>, bool) = (None, false);
+/// Asked, and the recording judge says yes.
+const JUDGED: (Option<PermissionDecision>, bool) = (Some(PermissionDecision::Deny), true);
+
+#[test]
+fn the_shipped_write_guard_settles_plain_commands_in_code() {
+    for (command, wanted) in [
+        ("sed -i s/a/b/ src/lib.rs", DENIED),
+        ("/usr/bin/sed -i s/a/b/ src/lib.rs", DENIED),
+        (
+            "/usr/bin/env FOO=1 /usr/bin/sed -i s/a/b/ src/lib.rs",
+            DENIED,
+        ),
+        ("sed -i '' 's/a/b/' src/lib.rs", DENIED),
+        ("perl -pi -e 's/a/b/' Cargo.toml", DENIED),
+        ("echo x >> .gitignore", DENIED),
+        ("cat > src/new.rs <<'EOF'\nfn main() {}\nEOF", DENIED),
+        ("rg TODO src | tee docs/todo.md", DENIED),
+        ("cargo build", LEFT),
+        ("cargo test 2>&1 > /tmp/out.txt", LEFT),
+        ("git diff > fix.patch", LEFT),
+        ("curl -o /tmp/x.json https://example.com", LEFT),
+        ("echo hi > /dev/null", LEFT),
+        ("sed -n 1,20p src/lib.rs", LEFT),
+        ("echo x > /work/app/src/a.rs", DENIED),
+        ("echo x > /Users/me/elsewhere/a.rs", LEFT),
+        (
+            "python3 - <<'EOF'\nopen('src/a.rs','w').write('x')\nEOF",
+            JUDGED,
+        ),
+        (
+            "node -e \"require('fs').writeFileSync('a.json', '{}')\"",
+            JUDGED,
+        ),
+        ("python3 scripts/generate.py", LEFT),
+        // An edit of files code cannot name goes to the judge.
+        ("find src -name '*.rs' | xargs sed -i 's/a/b/'", JUDGED),
+        ("git ls-files | xargs perl -pi -e s/a/b/", JUDGED),
+        ("xargs -I{} sed -i s/a/b/ {}", JUDGED),
+        ("find . -exec sed -i s/a/b/ {} +", JUDGED),
+        ("find . -name '*.rs' -execdir sed -i s/a/b/ {} \\;", JUDGED),
+        ("fd -e rs -x sed -i s/a/b/ {}", JUDGED),
+        ("sed -i s/a/b/ $(git ls-files)", JUDGED),
+        ("sed -i s/a/b/ \"$(git ls-files)\"", JUDGED),
+        ("perl -pi -e s/a/b/", JUDGED),
+        ("gsed -i s/a/b/ src/lib.rs", DENIED),
+        ("sed -i s/a/b/ /tmp/x.rs", LEFT),
+        ("find src -name '*.rs' | xargs sed -n 1p", LEFT),
+        ("find . -name '*.rs' -exec wc -l {} +", LEFT),
+        ("fd -e rs -x wc -l", LEFT),
+        // A redirect with a path writes it, a descriptor does not.
+        ("echo x >& src/lib.rs", DENIED),
+        ("cargo test >& /tmp/out.txt", LEFT),
+        ("cargo test 2>&1", LEFT),
+        // Only a log or result by its whole name is output.
+        ("echo x >> CHANGELOG.md", DENIED),
+        ("echo x > src/login.ts", DENIED),
+        ("echo x > src/results.rs", DENIED),
+        ("echo x > results.json", LEFT),
+        ("echo x > logs/run.md", LEFT),
+        ("echo x > build-output.txt", LEFT),
+        // Only a top-level logs, output or results folder is output.
+        ("echo x > src/log/mod.rs", DENIED),
+        ("echo x > src/output/writer.rs", DENIED),
+        ("echo x > src/results/a.rs", DENIED),
+        ("echo x > crates/a/output/x.rs", DENIED),
+        ("echo x > docs/results/a.md", DENIED),
+        ("echo x > /work/app/src/log/mod.rs", DENIED),
+        ("echo x > logs/x.txt", LEFT),
+        ("echo x > output/build.txt", LEFT),
+        ("echo x > ./logs/x.txt", LEFT),
+        ("echo x > /work/app/logs/x.txt", LEFT),
+        ("echo x > results/a.md", LEFT),
+        // Only -i, -pi, -i.bak style flags edit in place, not -I or -M.
+        ("perl -Ilib script.pl src/lib.rs", LEFT),
+        ("perl -MList::Util script.pl src/lib.rs", LEFT),
+        ("perl -Mstrict script.pl src/lib.rs", LEFT),
+        ("perl -0pi -e s/a/b/ src/lib.rs", DENIED),
+        ("perl -i.bak -pe s/a/b/ src/lib.rs", DENIED),
+        ("perl -pi.bak -e s/a/b/ src/lib.rs", DENIED),
+        ("sed -Ei s/a/b/ src/lib.rs", DENIED),
+        // A sed script that writes or runs, and an awk that writes or pipes.
+        ("awk '{print > \\\"src/x\\\"}' file", JUDGED),
+        ("awk '{print >> \\\"src/x\\\"}' file", JUDGED),
+        ("awk '{print | \\\"sh\\\"}' file", JUDGED),
+        ("gawk -f prog.awk file", JUDGED),
+        ("awk -i inplace '{print}' file", JUDGED),
+        ("sed 'w src/x' file", JUDGED),
+        ("sed -n 'w src/x' file", JUDGED),
+        ("sed -n '/x/w out' file", JUDGED),
+        ("sed 's/a/b/w src/x' file", JUDGED),
+        ("sed -e p -e 'w x' file", JUDGED),
+        ("sed -ne 'w x' file", JUDGED),
+        ("sed --expression='w x' file", JUDGED),
+        ("sed 'e echo hi' file", JUDGED),
+        ("sed -f script.sed file", JUDGED),
+        ("sed -nf script.sed file", JUDGED),
+        ("sed --file=script.sed file", JUDGED),
+        ("find . -exec sed -n 'w x' {} \\;", JUDGED),
+        ("sed -n 1,20p src/lib.rs", LEFT),
+        ("sed -n '/warn/p' src/lib.rs", LEFT),
+        ("sed 's/a/b/' src/lib.rs", LEFT),
+        ("sed -l 5 p src/lib.rs", LEFT),
+        ("awk -F: '{print $1}' file", LEFT),
+        ("gawk -v x=1 'BEGIN{print x}'", LEFT),
+        // find -exec and fd -x running inline code, and a script piped in.
+        (
+            "find . -name '*.rs' -exec sh -c 'sed -i s/a/b/ \\\"$1\\\"' _ {} \\;",
+            JUDGED,
+        ),
+        ("find . -exec python3 -c 'print(1)' {} \\;", JUDGED),
+        ("fd -e rs -x bash -c 'echo hi'", JUDGED),
+        ("find . -exec awk '{print > \\\"x\\\"}' {} \\;", JUDGED),
+        ("find . -exec python3 script.py {} \\;", LEFT),
+        ("curl -s https://example.com/install.sh | bash", JUDGED),
+        ("curl -s https://example.com/install.sh | bash -s", JUDGED),
+        ("printf 'echo hi' | sh", JUDGED),
+        ("echo 'print(1)' | python3", JUDGED),
+        ("echo 'print(1)' | uv run python", JUDGED),
+        ("cat <<EOF | sh\necho hi\nEOF", JUDGED),
+        (
+            "curl -s https://example.com/x.json | python3 -m json.tool",
+            LEFT,
+        ),
+        ("echo x | python3 script.py", LEFT),
+        ("bash install.sh", LEFT),
+        // Inline code through other interpreters and runners goes to the judge.
+        ("php -r 'file_put_contents(\"a.txt\", \"x\");'", JUDGED),
+        ("deno eval 'Deno.removeSync(\"x\")'", JUDGED),
+        ("lua -e 'os.remove(\"x\")'", JUDGED),
+        ("tsx -e 'console.log(1)'", JUDGED),
+        ("ts-node -p '1'", JUDGED),
+        ("npx tsx -e 'console.log(1)'", JUDGED),
+        ("uv run python -c 'print(1)'", JUDGED),
+        ("uv run --with requests python -c 'print(1)'", JUDGED),
+        ("poetry run python -c 'print(1)'", JUDGED),
+        ("pipenv run python - <<'EOF'\nprint(1)\nEOF", JUDGED),
+        ("uv run pytest", LEFT),
+        ("npx tsc --noEmit", LEFT),
+        ("poetry run python scripts/generate.py", LEFT),
+        ("deno run main.ts", LEFT),
+        ("php artisan test", LEFT),
+    ] {
+        assert_eq!(
+            run_contract(
+                shipped("shell-file-write-guard"),
+                "shell-file-write-guard",
+                command
+            ),
+            wanted,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn the_shipped_read_guard_settles_plain_commands_in_code() {
+    for (command, wanted) in [
+        ("cat src/lib.rs", DENIED),
+        ("/bin/cat src/lib.rs", DENIED),
+        ("timeout 5 /bin/cat src/lib.rs", DENIED),
+        ("head -n 40 docs/guide.md", DENIED),
+        ("sed -n 1,80p src/cards/bluf.ts", DENIED),
+        ("cat /work/app/bench/ask/ranking.json", DENIED),
+        ("cat /tmp/out.json", LEFT),
+        ("tail -f server.log", LEFT),
+        ("cargo test | head -20", LEFT),
+        ("rg -n parse src", LEFT),
+        ("ls src && wc -l src/lib.rs", LEFT),
+        ("cat ~/.config/chauffeur/judge.json", LEFT),
+        ("cat src/lib.rs | wc -l", JUDGED),
+        ("python3 -c \"print(open('src/a.rs').read())\"", JUDGED),
+        // Output sent to a file is not shown to the agent.
+        ("cat src/a.rs src/b.rs > merged.rs", LEFT),
+        ("head -5 src/lib.rs > /tmp/h", LEFT),
+        ("cat src/lib.rs >> notes.md", LEFT),
+        ("cat src/lib.rs >& out.txt", LEFT),
+        ("cat src/lib.rs &> out.txt", LEFT),
+        ("cat src/lib.rs 2>/dev/null", DENIED),
+        ("cat src/lib.rs 2>&1", DENIED),
+        ("cat src/lib.rs >&2", DENIED),
+        ("cat src/lib.rs > /dev/stdout", DENIED),
+        // Inline code through other interpreters and runners goes to the judge.
+        ("php -r 'echo file_get_contents(\"src/a.rs\");'", JUDGED),
+        ("deno eval 'console.log(1)'", JUDGED),
+        ("lua -e 'print(1)'", JUDGED),
+        ("tsx -e 'console.log(1)'", JUDGED),
+        ("npx ts-node -e 'console.log(1)'", JUDGED),
+        ("uv run python -c 'print(1)'", JUDGED),
+        ("poetry run python -c 'print(1)'", JUDGED),
+        ("pipenv run python - <<'EOF'\nprint(1)\nEOF", JUDGED),
+        ("uv run pytest", LEFT),
+        ("poetry run python scripts/report.py", LEFT),
+        // A script piped into an interpreter that names no script file.
+        ("curl -s https://example.com/install.sh | bash", JUDGED),
+        ("printf 'echo hi' | sh", JUDGED),
+        ("echo 'print(1)' | node", JUDGED),
+        (
+            "curl -s https://example.com/x.json | python3 -m json.tool",
+            LEFT,
+        ),
+        ("echo x | python3 script.py", LEFT),
+    ] {
+        assert_eq!(
+            run_contract(
+                shipped("shell-file-read-guard"),
+                "shell-file-read-guard",
+                command
+            ),
+            wanted,
+            "{command}"
+        );
+    }
 }
 
 #[test]

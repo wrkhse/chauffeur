@@ -1,12 +1,28 @@
-//! The shipped JavaScript rules decide exactly as the JSON rules they
-//! replaced: both run through the engine on the same seeded signals, and
-//! every question and delivery must match. The originals are fixtures.
+//! The shipped JavaScript rules that still ask the judge decide exactly as
+//! the JSON rules they replaced: both run through the engine on the same
+//! seeded signals, and every question and delivery must match. The originals
+//! are fixtures. Rules that code now decides alone are tested case by case in
+//! shipped_code.rs, and their originals are gone from the fixtures.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use chauffeur_capability_rules::{Rules, load_dir};
 use chauffeur_core::{Answer, AnswerValue, Engine, Judging, Signal, SignalKind, Step};
+
+/// Shipped rules that code decides alone, tested in shipped_code.rs instead.
+const DECIDED_IN_CODE: &[&str] = &[
+    "cat-to-read",
+    "grep-recursive",
+    "conventional-commits",
+    "hand-rolled-patch",
+    "prefer-cf-over-wrangler",
+    "github-via-browser",
+    "slack-via-browser",
+    "twitter-via-browser",
+    "jira-via-browser",
+    "docs-before-source",
+];
 
 const SEQUENCES: u64 = 60;
 const SIGNALS: usize = 40;
@@ -215,11 +231,33 @@ fn transcript(
         .collect()
 }
 
-fn engine(folder: &Path) -> Engine {
-    Engine::hosted(vec![Box::new(Judging::new(Rules::new(
-        load_dir(folder).unwrap(),
-    )))])
-    .unwrap()
+/// The rules in `folder` that have an original among the fixtures.
+fn engine(folder: &Path, originals: &[String]) -> Engine {
+    let rules = load_dir(folder)
+        .unwrap()
+        .into_iter()
+        .filter(|rule| originals.contains(&rule.id))
+        .collect();
+
+    Engine::hosted(vec![Box::new(Judging::new(Rules::new(rules)))]).unwrap()
+}
+
+#[test]
+fn every_shipped_rule_is_compared_or_decided_in_code() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let originals: Vec<String> = load_dir(&root.join("tests/fixtures/json"))
+        .unwrap()
+        .into_iter()
+        .map(|rule| rule.id)
+        .collect();
+
+    for rule in load_dir(&root.join("../../skills/rules")).unwrap() {
+        assert!(
+            originals.contains(&rule.id) != DECIDED_IN_CODE.contains(&rule.id.as_str()),
+            "{} needs exactly one of a JSON original or a place in DECIDED_IN_CODE",
+            rule.id
+        );
+    }
 }
 
 #[test]
@@ -228,6 +266,11 @@ fn the_shipped_javascript_rules_decide_as_their_json_originals() {
     let originals = root.join("tests/fixtures/json");
     let shipped = root.join("../../skills/rules");
     let mut asked = BTreeMap::new();
+    let ids: Vec<String> = load_dir(&originals)
+        .unwrap()
+        .into_iter()
+        .map(|rule| rule.id)
+        .collect();
 
     for seed in 0..SEQUENCES {
         let mut random = Seeded(seed);
@@ -239,8 +282,12 @@ fn the_shipped_javascript_rules_decide_as_their_json_originals() {
             })
             .collect();
 
-        let json = transcript(&mut engine(&originals), &signals, &mut BTreeMap::new());
-        let js = transcript(&mut engine(&shipped), &signals, &mut asked);
+        let json = transcript(
+            &mut engine(&originals, &ids),
+            &signals,
+            &mut BTreeMap::new(),
+        );
+        let js = transcript(&mut engine(&shipped, &ids), &signals, &mut asked);
 
         for (index, (json, js)) in json.iter().zip(&js).enumerate() {
             assert_eq!(
@@ -252,11 +299,6 @@ fn the_shipped_javascript_rules_decide_as_their_json_originals() {
     }
 
     // Every rule was reached, so none passes by never being asked.
-    let ids: Vec<String> = load_dir(&originals)
-        .unwrap()
-        .into_iter()
-        .map(|rule| rule.id)
-        .collect();
     for id in ids {
         assert!(
             asked.get(&id).copied().unwrap_or(0) >= MIN_ASKED,

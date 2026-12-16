@@ -199,12 +199,40 @@ export default {
 
 `facts` holds what the `when` gates read: `tools_called` (in the rule's
 `history` window), `hooks`, `status`, `source` and `session_kind`; for a tool
-result, `tool`, `ok`, `input` and `result` (clipped, both ends kept); at a turn
+result, `tool`, `ok`, `input`, `result` (clipped, both ends kept) and
+`workspace`, and for a shell call also `commands` and `workdir` (see below); at a turn
 end, `user_request`, `summary` and `todos` (`none`, `open` or `done`). `when.tools`
 and `when.history` stay data, and the other `when` gates still work beside
 `admit`. Each call runs in a fresh QuickJS sandbox with no I/O and no imports,
 16 MiB of memory and 50 ms; an error, a timeout or a non-boolean answer is
 logged and admits nothing. A file is at most 16 KiB.
+
+`commands` is the shell command line read into its commands, so code can
+decide what a call does without asking the judge. Each holds `argv` (the
+program and its arguments, quotes removed, leading `FOO=bar` assignments left
+out), `piped` (its input is the previous command's output), `redirects` (each
+`op`, such as `>`, `>>`, `2>&`, `<<`, and its `target`) and `heredoc`.
+Nothing is expanded: `$HOME` stays as written. A quoted heredoc's body is
+skipped; an unquoted one's command substitutions (`$(…)`, backticks) are read
+as commands, because the shell runs them. A redirect that points at a
+descriptor (`2>&1`, `>&2`) writes no file; `>& out.txt` does.
+
+```js
+admit(facts) {
+  return facts.commands.some((command) =>
+    command.argv[0] === "sed" && command.argv.includes("-i"));
+}
+```
+
+Most shipped rules decide in code this way and ask the judge nothing. A rule
+that cannot read what it needs does not fire: `conventional-commits` skips a
+message the shell builds (`-m "$MSG"`, `-m "$(cat <<'EOF' …)"`). The rules are
+`conventional-commits`, `cat-to-read`, `grep-recursive`, `hand-rolled-patch`,
+`prefer-cf-over-wrangler` and the four `*-via-browser` rules.
+`docs-before-source` asks only about a call that touches an installed
+dependency. The rules that need an opinion (`ask-with-question-tool`,
+`cheaper-subagent`, `clean-up-opencode-test-sessions`, `git-conflict-loop`,
+`jira-transition-after-merge`) still ask.
 
 ### Permission contracts as JavaScript
 
@@ -227,9 +255,20 @@ export default {
 ```
 
 `facts` holds the request: `action`, `resources` (each `requested` and
-`resolved`), `request`, `workspace`, `user_requests`, `host_decision` and
+`resolved`), `request`, `workspace`, `user_requests`, `host_decision`,
 `evidence` (`resource_present`, `resource_within_workspace`,
-`resource_named_by_user`). It runs in the same sandbox as rules; an error,
+`resource_named_by_user`) and, for a shell request, `commands`, read from
+each resource as for rules. The shell read and write guards decide in code:
+a printer given a project file (its output not redirected into a file), or a
+script write into one (`sed -i`, a redirect, `tee`), is denied; a command with
+neither, and nothing code cannot read, is left alone. What code cannot read
+goes to the judge, so the guard answers `null` and never a silent negative:
+inline scripts (`python3 -c`, a heredoc into `node`, `php -r`, `deno eval`,
+`uv run python -c`, `npx tsx -e`), an in-place edit whose files it cannot name
+(`xargs sed -i`, `find -exec sed -i`, `sed -i … $(git ls-files)`), a `sed`
+script with a `w`, `e` or `r` command or an `awk` program that redirects or
+pipes, a script piped into an interpreter (`curl … | bash`), and a printer
+beside a command that may consume its output. It runs in the same sandbox as rules; an error,
 a timeout or another answer is logged and is the contract's `judge_failure`
 outcome. Only `decide` may be a function. Keep `decide` a function of `facts` alone,
 with no clock or randomness: it runs once per request, but again if the daemon

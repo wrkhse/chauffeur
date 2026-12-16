@@ -115,7 +115,20 @@ whose `check(facts)` may block or confirm a request in code after the
 patterns (the daemon runs it in QuickJS; core only holds the hook, so its
 wasm build stays script-free; a failing check asks the user). The config adds by
 default or replaces shipped patterns with `"replace": true`. Shell permission
-requests also ask Jev about irreversible harm; a confident yes denies the call
+requests also ask the judge about irreversible harm unless every command in
+them is a known read, build, test or recoverable git command that overwrites no
+file outside scratch folders (`may_destroy` in `features/learning.rs`; it fails
+closed, so scripts, interpreters, sudo and unknown programs are asked about). A
+program named by a relative path (`./test`) is a script. Running project code
+(`make` with a target, `cargo run`, `go run`, `npm run`) is asked about, as is a
+reader given a flag that writes or runs (`sort -o`, `fd -x`, `sed -i`, `yq -i`),
+a `curl` call that writes a file or changes remote state, whatever its option
+spelling (`-XDELETE`, `-sSLo file`; a long option it does not know is asked
+about), a `gh` call that is not a read (only the view, list, status, diff,
+checks, search and browse verbs and a GET `gh api` are; a field or input
+without a method is a POST, and a GraphQL call holding `mutation` is asked
+about), and a redirect or append into a disk device.
+A confident yes denies the call
 and adds its command to `$CHAUFFEUR_STATE_DIR/learned-backstop.json` immediately.
 A match denies before any capability or model call, whatever a contract would
 decide. Patterns that name a root match only the root itself, so `rm -rf
@@ -482,13 +495,35 @@ raw files and READMEs, `curl`) is exempt because the read tool cannot open
 it. Normal build tools reading their inputs, `git diff`/`show`/`log`, searches,
 structured-data queries, logs, temporary files and binary analysis are exempt,
 as are files downloaded or generated in the session and run or scratch
-folders: they are not project files. Each guard names its yes cases first and
+folders: they are not project files.
+
+Each guard decides in code first. Its `decide(facts)` reads the parsed
+commands and answers positive (deny), negative (abstain) or null (ask Jev):
+
+- positive: the write guard sees `sed -i`, `perl -pi`, `tee` or a redirect
+  (`>`, `>>`, `>&`) into a project file; the read guard sees a printer given a
+  project file whose output is not redirected into a file;
+- negative: no command writes or prints a project file, and none runs code that
+  code cannot read;
+- null: anything code cannot read. That is an inline script (`python -c`, a
+  heredoc into an interpreter, `deno eval`, `php -r`, `lua -e`, `tsx -e`, also
+  through `uv run`, `poetry run` or `npx`, or run by `find -exec` or
+  `fd -x`); a script piped into an interpreter that names no script file
+  (`curl … | bash`); an in-place edit whose files code cannot name
+  (`find src | xargs sed -i …`, `find . -exec sed -i …`,
+  `sed -i … $(git ls-files)`); a `sed` script with a `w`, `e` or `r` command
+  or an `awk` program that redirects or pipes, which write without `-i`; and a
+  printer beside a command that may consume its output. Only a top-level
+  `logs/`, `output/` or `results/` folder is output; `src/log/` is source.
+
+A shape Jev would have been asked about is never a silent negative: when code
+cannot be sure, it answers null. Jev's question names its yes cases first and
 answers no for everything else. On 574 recorded requests, weighted toward the
 ones Jev had doubted, that cut its unsure answers from 71% to 13% and its
-wrong denials from 29 to 4. A negative,
-unsure or failed judgment abstains, leaving other contracts and the host's
-decision intact. The `cat-to-read` tool-result rule is a reminder after a missed
-read, not the pre-execution enforcement boundary.
+wrong denials from 29 to 4. A negative, unsure or failed judgment abstains,
+leaving other contracts and the host's decision intact. The `cat-to-read`
+tool-result rule is a reminder after a missed read, not the pre-execution
+enforcement boundary.
 
 ### Rules
 

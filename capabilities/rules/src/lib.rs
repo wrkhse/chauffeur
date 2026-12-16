@@ -599,15 +599,28 @@ fn signal_facts(kind: &SignalKind) -> serde_json::Value {
             input,
             evidence,
             subagent,
+            workspace,
             ..
-        } => serde_json::json!({
-            "trigger": Trigger::ToolResult,
-            "tool": tool,
-            "ok": ok,
-            "input": input,
-            "result": evidence,
-            "session_kind": SessionKind::of(*subagent),
-        }),
+        } => {
+            let shell = matches!(tool.as_str(), "shell" | "bash")
+                .then(|| chauffeur_core::shell::tool_command(input))
+                .flatten();
+            let (commands, workdir) = shell.map_or_else(
+                || (Vec::new(), None),
+                |(line, workdir)| (chauffeur_core::shell::commands(&line), workdir),
+            );
+            serde_json::json!({
+                "trigger": Trigger::ToolResult,
+                "tool": tool,
+                "ok": ok,
+                "input": input,
+                "result": evidence,
+                "workspace": workspace,
+                "commands": commands,
+                "workdir": workdir,
+                "session_kind": SessionKind::of(*subagent),
+            })
+        }
         SignalKind::TurnEnd {
             user_request,
             summary,
