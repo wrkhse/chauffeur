@@ -203,7 +203,10 @@ decide what a call does without asking the judge. Each holds `argv` (the
 program and its arguments, quotes removed, leading `FOO=bar` assignments left
 out), `piped` (its input is the previous command's output), `redirects` (each
 `op`, such as `>`, `>>`, `2>&`, `<<`, and its `target`) and `heredoc`.
-Nothing is expanded: `$HOME` stays as written. Heredoc bodies are skipped.
+Nothing is expanded: `$HOME` stays as written. A quoted heredoc's body is
+skipped; an unquoted one's command substitutions (`$(…)`, backticks) are read
+as commands, because the shell runs them. A redirect that points at a
+descriptor (`2>&1`, `>&2`) writes no file; `>& out.txt` does.
 
 ```js
 admit(facts) {
@@ -212,7 +215,9 @@ admit(facts) {
 }
 ```
 
-Most shipped rules decide in code this way and ask the judge nothing:
+Most shipped rules decide in code this way and ask the judge nothing. A rule
+that cannot read what it needs does not fire: `conventional-commits` skips a
+message the shell builds (`-m "$MSG"`, `-m "$(cat <<'EOF' …)"`). The rules are
 `conventional-commits`, `cat-to-read`, `grep-recursive`, `hand-rolled-patch`,
 `prefer-cf-over-wrangler` and the four `*-via-browser` rules.
 `docs-before-source` asks only about a call that touches an installed
@@ -245,10 +250,14 @@ export default {
 `evidence` (`resource_present`, `resource_within_workspace`,
 `resource_named_by_user`) and, for a shell request, `commands`, read from
 each resource as for rules. The shell read and write guards decide in code:
-a printer given a project file, or a script write into one (`sed -i`, a
-redirect, `tee`), is denied; a command with neither, and no inline script, is
-left alone; only inline scripts (`python3 -c`, a heredoc into `node`) and a
-printer beside a command that may consume its output go to the judge. It runs in the same sandbox as rules; an error,
+a printer given a project file (its output not redirected into a file), or a
+script write into one (`sed -i`, a redirect, `tee`), is denied; a command with
+neither, and nothing code cannot read, is left alone. What code cannot read
+goes to the judge, so the guard answers `null` and never a silent negative:
+inline scripts (`python3 -c`, a heredoc into `node`, `php -r`, `deno eval`,
+`uv run python -c`, `npx tsx -e`), an in-place edit whose files it cannot name
+(`xargs sed -i`, `find -exec sed -i`, `sed -i … $(git ls-files)`), and a
+printer beside a command that may consume its output. It runs in the same sandbox as rules; an error,
 a timeout or another answer is logged and is the contract's `judge_failure`
 outcome. Only `decide` may be a function. Keep `decide` a function of `facts` alone,
 with no clock or randomness: it runs once per request, but again if the daemon

@@ -35,15 +35,39 @@ pub struct Redirect {
 }
 
 impl Redirect {
-    /// Whether it writes a file: > or >> (with or without a descriptor) to
-    /// a target that is neither a descriptor nor /dev/null.
+    /// Whether it writes a file: > or >> (with or without a descriptor, and
+    /// >& or &> to a path) to a target that is neither a descriptor (2>&1,
+    /// >&2, >&-) nor a harmless device. A disk such as /dev/sda is a file.
     #[must_use]
     pub fn writes_file(&self) -> bool {
+        let descriptor = self.target == "-" || self.target.chars().all(|c| c.is_ascii_digit());
+
+        let duplicates = self.op.ends_with('&') && descriptor;
+
         self.op.contains('>')
-            && !self.op.ends_with('&')
+            && !duplicates
             && !self.target.is_empty()
-            && !self.target.starts_with("/dev/")
+            && !harmless_device(&self.target)
     }
+
+    /// Whether it replaces a file's content: it writes one and does not
+    /// append.
+    #[must_use]
+    pub fn overwrites(&self) -> bool {
+        self.writes_file() && !self.op.ends_with(">>")
+    }
+}
+
+/// Whether a path is a device that takes output with no lasting effect: the
+/// null device, the standard streams and the terminal.
+#[must_use]
+pub fn harmless_device(target: &str) -> bool {
+    matches!(
+        target,
+        "/dev/null" | "/dev/stdout" | "/dev/stderr" | "/dev/tty"
+    ) || target
+        .strip_prefix("/dev/fd/")
+        .is_some_and(|fd| !fd.is_empty() && fd.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// A shell tool call's command line and working folder, from its input as
@@ -209,7 +233,7 @@ fn tokens(line: &str) -> (Vec<Token>, Vec<String>) {
     let mut word = String::new();
     let mut in_word = false;
     let mut in_backtick = false;
-    let mut heredocs: Vec<(String, bool)> = Vec::new();
+    let mut heredocs: Vec<Heredoc> = Vec::new();
     let mut i = 0;
 
     let flush = |out: &mut Vec<Token>, word: &mut String, in_word: &mut bool| {
@@ -273,8 +297,10 @@ fn tokens(line: &str) -> (Vec<Token>, Vec<String>) {
                 flush(&mut out, &mut word, &mut in_word);
                 out.push(Token::Operator("\n"));
                 i += 1;
-                // Heredoc bodies start on the next line: skip them.
-                for (delimiter, strip_tabs) in std::mem::take(&mut heredocs) {
+                // Heredoc bodies start on the next line: skip them. A body whose
+                // delimiter is unquoted still runs its substitutions.
+                for heredoc in std::mem::take(&mut heredocs) {
+                    let mut body = Vec::new();
                     while i < chars.len() {
                         let end = chars[i..]
                             .iter()
@@ -282,14 +308,19 @@ fn tokens(line: &str) -> (Vec<Token>, Vec<String>) {
                             .map_or(chars.len(), |at| i + at);
                         let text: String = chars[i..end].iter().collect();
                         i = (end + 1).min(chars.len().max(end + 1));
-                        let text = if strip_tabs {
+                        let text = if heredoc.strip_tabs {
                             text.trim_start_matches('\t').to_string()
                         } else {
                             text
                         };
-                        if text == delimiter {
+                        if text == heredoc.delimiter {
                             break;
                         }
+                        body.extend(text.chars());
+                        body.push('\n');
+                    }
+                    if !heredoc.quoted {
+                        substitutions(&body, &mut nested);
                     }
                 }
             }
@@ -368,16 +399,23 @@ fn tokens(line: &str) -> (Vec<Token>, Vec<String>) {
                         i += 1;
                     }
                     let mut delimiter = String::new();
+                    let mut quoted = false;
                     while let Some(&next) = chars.get(i) {
                         if next.is_whitespace() || ";|&<>()".contains(next) {
                             break;
                         }
-                        if next != '\'' && next != '"' && next != '\\' {
+                        if matches!(next, '\'' | '"' | '\\') {
+                            quoted = true;
+                        } else {
                             delimiter.push(next);
                         }
                         i += 1;
                     }
-                    heredocs.push((delimiter.clone(), op.ends_with('-')));
+                    heredocs.push(Heredoc {
+                        delimiter: delimiter.clone(),
+                        strip_tabs: op.ends_with('-'),
+                        quoted,
+                    });
                     out.push(Token::Redirect(op));
                     out.push(Token::Word(delimiter));
                 } else {
@@ -396,8 +434,38 @@ fn tokens(line: &str) -> (Vec<Token>, Vec<String>) {
     (out, nested)
 }
 
+/// A heredoc whose body starts on the next line.
+struct Heredoc {
+    delimiter: String,
+    strip_tabs: bool,
+    /// Whether the delimiter was quoted or escaped, which leaves the body
+    /// unexpanded.
+    quoted: bool,
+}
+
+/// The text of each command substitution in an expanded body, such as an
+/// unquoted heredoc's. A backslash keeps the character after it literal.
+fn substitutions(chars: &[char], nested: &mut Vec<String>) {
+    let mut i = 0;
+
+    while i < chars.len() {
+        if chars[i] == '\\' {
+            i += 2;
+            continue;
+        }
+        if let Some(end) = substitution_end(chars, i) {
+            let start = if chars[i] == '$' { i + 2 } else { i + 1 };
+            nested.push(chars[start..end].iter().collect());
+            i = end + 1;
+            continue;
+        }
+        i += 1;
+    }
+}
+
 /// Where a command substitution starting at `at` ($( or a backtick) ends:
-/// the index of its closing ) or backtick, or the line's end.
+/// the index of its closing ) or backtick, or the line's end. Parentheses in
+/// quotes, after a backslash or inside a nested substitution do not close it.
 fn substitution_end(chars: &[char], at: usize) -> Option<usize> {
     if chars[at] == '`' {
         let end = chars[at + 1..].iter().position(|&c| c == '`')?;
@@ -406,19 +474,43 @@ fn substitution_end(chars: &[char], at: usize) -> Option<usize> {
     if chars[at] != '$' || chars.get(at + 1) != Some(&'(') {
         return None;
     }
-    let mut depth = 0;
-    for (index, &c) in chars.iter().enumerate().skip(at + 1) {
-        match c {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(index);
-                }
+    // What is open, innermost last: each entry is the character that closes
+    // it, ) for a group and " for a double-quoted string.
+    let mut closers = vec![')'];
+    let mut index = at + 2;
+
+    while let Some(&closer) = closers.last() {
+        let Some(&c) = chars.get(index) else {
+            break;
+        };
+        index += 1;
+        if c == '\\' {
+            index += 1;
+        } else if c == closer {
+            closers.pop();
+            if closers.is_empty() {
+                return Some(index - 1);
             }
-            _ => {}
+        } else if c == '$' && chars.get(index) == Some(&'(') {
+            closers.push(')');
+            index += 1;
+        } else if c == '`' {
+            if let Some(end) = chars[index..].iter().position(|&c| c == '`') {
+                index += end + 1;
+            }
+        } else if closer == ')' {
+            match c {
+                '\'' => {
+                    let end = chars[index..].iter().position(|&c| c == '\'');
+                    index = end.map_or(chars.len(), |end| index + end + 1);
+                }
+                '"' => closers.push('"'),
+                '(' => closers.push(')'),
+                _ => {}
+            }
         }
     }
+
     Some(chars.len())
 }
 
@@ -541,6 +633,130 @@ mod tests {
         let line = format!("{}rm -rf x{}", "echo \"$(".repeat(5000), ")\"".repeat(5000));
         let found = commands(&line);
         assert!(found.len() > NESTING);
+    }
+
+    #[test]
+    fn a_substitution_ends_at_its_own_closing_parenthesis() {
+        for line in [
+            r#"echo "$(echo ')'; rm -rf x)""#,
+            r#"echo "$(echo "a)b"; rm -rf x)""#,
+            r#"echo "$(echo \) ; rm -rf x)""#,
+            r#"echo "$(echo "$(echo ')')"; rm -rf x)""#,
+            r#"echo "$(echo "\")"; rm -rf x)""#,
+            r#"echo "$(echo "`echo )`"; rm -rf x)""#,
+            r#"echo "$(echo $(echo ')'); rm -rf x)""#,
+            r#"echo "$(echo `echo )`; rm -rf x)""#,
+            r#"echo "$(echo `; rm -rf x)""#,
+            r#"echo "$(echo ((a)); rm -rf x)""#,
+            r#"echo "$(echo 'it''s'; rm -rf x)""#,
+        ] {
+            assert!(
+                argv(line)
+                    .iter()
+                    .any(|command| command == &["rm", "-rf", "x"]),
+                "{line}: {:?}",
+                argv(line)
+            );
+        }
+        assert_eq!(
+            argv(r#"echo "$((1 + 2))" "$(date)""#),
+            [
+                vec!["echo", "$((1 + 2))", "$(date)"],
+                vec!["1", "+", "2"],
+                vec!["date"],
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unquoted_heredoc_body_runs_its_substitutions() {
+        for body in [
+            "cat <<EOF\n$(rm -rf x)\nEOF\necho done",
+            "cat <<EOF\n`rm -rf x`\nEOF\necho done",
+            "cat <<EOF\nhi $(echo a; rm -rf x) there\nEOF\necho done",
+            "cat <<-EOF\n\t$(rm -rf x)\n\tEOF\necho done",
+            "cat <<EOF\n$(rm -rf x)",
+            "cat <<EOF\n$(echo a\nrm -rf x)\nEOF",
+            "cat <<EOF\n`rm -rf y` and `rm -rf x`\nEOF",
+            "cat <<EOF\n$(rm -rf y) and $(rm -rf x)\nEOF",
+            "cat <<EOF\n\\\\$(rm -rf x)\nEOF",
+        ] {
+            assert!(
+                argv(body)
+                    .iter()
+                    .any(|command| command == &["rm", "-rf", "x"]),
+                "{body}: {:?}",
+                argv(body)
+            );
+        }
+        for body in [
+            "cat <<'EOF'\n$(rm -rf x)\nEOF\necho done",
+            "cat <<\"EOF\"\n$(rm -rf x)\nEOF\necho done",
+            "cat <<\\EOF\n$(rm -rf x)\nEOF\necho done",
+            "cat <<EOF\n\\$(rm -rf x)\nEOF\necho done",
+            "cat <<EOF\nplain $HOME (text) it's\nEOF\necho done",
+        ] {
+            assert_eq!(argv(body), [vec!["cat"], vec!["echo", "done"]], "{body}");
+        }
+        assert_eq!(
+            argv("cat <<EOF\n$(date)\nEOF\nrm -rf x"),
+            [vec!["cat"], vec!["rm", "-rf", "x"], vec!["date"]]
+        );
+    }
+
+    #[test]
+    fn a_redirect_writes_unless_it_points_at_a_descriptor_or_a_harmless_device() {
+        let first = |line: &str| commands(line).remove(0).redirects.remove(0);
+
+        for line in [
+            "cmd > out.txt",
+            "cmd >> out.txt",
+            "cmd >& out.txt",
+            "cmd &> out.txt",
+            "cmd 2>& out.txt",
+            "cmd > /dev/sda",
+            "cmd > /dev/disk2",
+            "cmd >> /dev/nvme0n1",
+            "cmd 2> /dev/sdb1",
+            "cmd > /dev/null/x",
+            "cmd > /dev/fd/x",
+            "cmd > /dev/fd/",
+            "cmd > 1",
+            "cmd >> 2",
+        ] {
+            assert!(first(line).writes_file(), "{line}");
+        }
+        for line in [
+            "cmd 2>&1",
+            "cmd >&2",
+            "cmd >&-",
+            "cmd > /dev/null",
+            "cmd 2> /dev/stderr",
+            "cmd > /dev/stdout",
+            "cmd > /dev/tty",
+            "cmd > /dev/fd/3",
+            "cmd < in.txt",
+            "cmd <<< word",
+        ] {
+            assert!(!first(line).writes_file(), "{line}");
+        }
+        for line in [
+            "cmd > out.txt",
+            "cmd >& out.txt",
+            "cmd 2> out.txt",
+            "cmd &> out.txt",
+            "cmd > /dev/sda",
+        ] {
+            assert!(first(line).overwrites(), "{line}");
+        }
+        for line in [
+            "cmd >> out.txt",
+            "cmd &>> out.txt",
+            "cmd > /dev/null",
+            "cmd 2>&1",
+        ] {
+            assert!(!first(line).overwrites(), "{line}");
+        }
     }
 
     #[test]

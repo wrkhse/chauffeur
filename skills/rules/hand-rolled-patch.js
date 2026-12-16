@@ -52,8 +52,16 @@ function projectFile(path, facts) {
   return [facts.workspace, facts.workdir].some((root) => root && path.startsWith(root.replace(/\/$/, "") + "/"));
 }
 
-// Output that is a log or a result, not a project file.
-const OUTPUT = /(^|\/)[^/]*(log|output|result)[^/]*$|\.(out|diff|patch)$/i;
+// Output that is a log or a result, not a project file: a .out, .diff or
+// .patch file, a file under a logs, output or results folder, or a file whose
+// own name ends in log, output or result, such as build-output.txt or
+// results.json. CHANGELOG.md, login.ts and results.rs are project files.
+const OUTPUT = /\.(out|diff|patch)$|(^|\/)(logs?|output|results?)\/|(^|\/)([^/]*[-_.])?(logs?|outputs?|results?)(\.(txt|json|log|out))?$/i;
+
+// Whether a redirect writes a file: > or >> to a path, not a descriptor
+// (2>&1, >&2, >&-).
+const writes = (redirect) => redirect.op.includes(">")
+  && !(redirect.op.endsWith("&") && /^(\d+|-)$/.test(redirect.target));
 
 // The project files a command writes by script: sed -i or perl -i on them,
 // tee into them, or a > or >> redirect into them.
@@ -81,7 +89,7 @@ function written(command, facts) {
   }
   if (name === "tee") files.push(...argv.slice(1).filter((arg) => !arg.startsWith("-")));
   for (const redirect of command.redirects) {
-    if (redirect.op.includes(">") && !redirect.op.endsWith("&")) files.push(redirect.target);
+    if (writes(redirect)) files.push(redirect.target);
   }
   return files.filter((file) => !OUTPUT.test(file) && projectFile(file, facts));
 }

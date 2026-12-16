@@ -43,20 +43,29 @@ function unwrap(argv) {
 const CONVENTIONAL = /^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([^()]+\))?!?: \S/;
 const EXEMPT = /^(Merge |Revert |fixup! |squash! |amend! )/;
 
+// Git's own options that take a value before the subcommand.
+const GIT_VALUED = ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"];
+
+// A message built by the shell ($MSG, $(cat <<EOF ...), `date`) cannot be
+// read from the command line, so it is left alone.
+const unreadable = (message) => /[$`]/.test(message);
+
 // The -m message of a git commit in parsed shell commands.
 function fromCommands(commands) {
   for (const command of commands) {
     const argv = unwrap(command.argv);
     if (argv[0] !== "git") continue;
     let at = 1;
-    while (at < argv.length && argv[at].startsWith("-")) at += argv[at] === "-C" || argv[at] === "-c" ? 2 : 1;
+    while (at < argv.length && argv[at].startsWith("-")) at += GIT_VALUED.includes(argv[at]) ? 2 : 1;
     if (argv[at] !== "commit") continue;
     for (let index = at + 1; index < argv.length; index += 1) {
       const arg = argv[index];
-      if (arg.startsWith("--message=")) return arg.slice("--message=".length);
-      if (arg === "--message") return argv[index + 1] ?? null;
-      const short = /^-[a-zA-Z]*m(.*)$/.exec(arg);
-      if (short && !arg.startsWith("--")) return short[1] || (argv[index + 1] ?? null);
+      let message = null;
+      if (arg.startsWith("--message=")) message = arg.slice("--message=".length);
+      else if (arg === "--message") message = argv[index + 1] ?? null;
+      else if (/^-[a-zA-Z]*?m/.test(arg)) message = arg.replace(/^-[a-zA-Z]*?m/, "") || (argv[index + 1] ?? null);
+      else continue;
+      return message === null || unreadable(message) ? null : message;
     }
   }
   return null;
@@ -73,7 +82,7 @@ function fromCode(input) {
   const commit = /git(?:\s+-[cC]\s+\S+)*\s+commit\b([^\n]*)/.exec(code);
   if (!commit) return null;
   const message = /(?:\s-[a-zA-Z]*m|\s--message)(?:=|\s+)\\?(["'])(.*?)\\?\1/.exec(commit[1]);
-  return message ? message[2] : null;
+  return message && !unreadable(message[2]) ? message[2] : null;
 }
 
 export default {

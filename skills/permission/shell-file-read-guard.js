@@ -1,6 +1,6 @@
 // Code settles most requests: a shell printer given a project file is
-// denied, a command that prints none and runs no inline script is left
-// alone, and inline scripts go to the judge. The host splits a pipeline into
+// denied, a command that prints none (or sends its output to a file) and runs
+// no inline script is left alone, and inline scripts go to the judge. The host splits a pipeline into
 // its commands, so a printer beside a command that may consume its output
 // (wc, jq, a script) goes to the judge too.
 // Commands that run the command after them, with their options that take a
@@ -83,14 +83,32 @@ function printed(command) {
   return files;
 }
 
+// Whether the command's output goes into a file (>, >>, 1>, &>), so the agent
+// is not shown it. A descriptor (2>&1, >&2) and the terminal are not a file.
+const toFile = (command) => command.redirects.some((redirect) => /^(1|&)?>/.test(redirect.op)
+  && !(redirect.op.endsWith("&") && /^(\d+|-)$/.test(redirect.target))
+  && !/^\/dev\/(stdout|tty)$/.test(redirect.target));
+
 // An interpreter running code given inline (python -c, node -e, a heredoc
-// into python), which code cannot read: those go to the judge.
-const INTERPRETERS = /^(python[0-9.]*|node|bun|deno|ruby|perl|php|bash|sh|zsh|osascript)$/;
+// into python), which code cannot read: those go to the judge. Runners that
+// start one (uv run, poetry run, npx) count as the interpreter they start.
+const INTERPRETERS = /^(python[0-9.]*|node|bun|deno|ruby|perl|php|lua|luajit|tsx|ts-node|bash|sh|zsh|osascript)$/;
+const RUNNERS = ["uv", "poetry", "pipenv", "pdm", "npx", "bunx", "pnpm", "yarn", "npm"];
 
 function inline(command) {
-  const argv = unwrap(command.argv);
-  return INTERPRETERS.test(argv[0] || "")
-    && (command.heredoc || argv.slice(1).some((arg) => ["-c", "-e", "--eval", "-p", "-"].includes(arg) || /^-[a-zA-Z]*[ce]$/.test(arg)));
+  let argv = unwrap(command.argv);
+  if (RUNNERS.includes(argv[0])) {
+    const at = argv.findIndex((arg, index) => index > 0 && INTERPRETERS.test(base(arg)));
+    if (at < 0) return false;
+    argv = unwrap(argv.slice(at));
+  }
+  const name = argv[0] || "";
+  if (!INTERPRETERS.test(name)) return false;
+  const inlineFlags = ["-c", "-e", "--eval", "-p", "--print", "-"];
+  return command.heredoc
+    || (name === "deno" && argv[1] === "eval")
+    || (name === "php" && argv.includes("-r"))
+    || argv.slice(1).some((arg) => inlineFlags.includes(arg) || /^-[a-zA-Z]*[ce]$/.test(arg));
 }
 
 const CONSUMERS = ["wc", "jq", "md5", "md5sum", "shasum", "sha256sum", "base64", "xxd", "python", "python3", "node", "grep", "rg"];
@@ -148,7 +166,7 @@ export default {
   cooldown_seconds: 0,
   decide(facts) {
     const paths = { workspace: facts.workspace, workdir: "" };
-    const printing = facts.commands.some((command) => printed(command).some((file) => projectFile(file, paths)));
+    const printing = facts.commands.some((command) => !toFile(command) && printed(command).some((file) => projectFile(file, paths)));
     if (printing) {
       const consumed = facts.commands.some((command) => CONSUMERS.includes(unwrap(command.argv)[0]));
       return consumed ? null : "positive";

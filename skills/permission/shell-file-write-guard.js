@@ -1,6 +1,7 @@
 // Code settles most requests: a command that clearly writes a project file
 // by script is denied, one that writes none and runs no inline script is
-// left alone, and only inline scripts go to the judge.
+// left alone, and what code cannot read goes to the judge: inline scripts and
+// in-place edits of files it cannot name (xargs sed -i, find -exec sed -i).
 // Commands that run the command after them, with their options that take a
 // value; timeout also takes a duration before its command.
 const WRAPPERS = {
@@ -51,48 +52,89 @@ function projectFile(path, facts) {
   return [facts.workspace, facts.workdir].some((root) => root && path.startsWith(root.replace(/\/$/, "") + "/"));
 }
 
-// Output that is a log or a result, not a project file.
-const OUTPUT = /(^|\/)[^/]*(log|output|result)[^/]*$|\.(out|diff|patch)$/i;
+// Output that is a log or a result, not a project file: a .out, .diff or
+// .patch file, a file under a logs, output or results folder, or a file whose
+// own name ends in log, output or result, such as build-output.txt or
+// results.json. CHANGELOG.md, login.ts and results.rs are project files.
+const OUTPUT = /\.(out|diff|patch)$|(^|\/)(logs?|output|results?)\/|(^|\/)([^/]*[-_.])?(logs?|outputs?|results?)(\.(txt|json|log|out))?$/i;
+
+// Whether a redirect writes a file: > or >> to a path, not a descriptor
+// (2>&1, >&2, >&-).
+const writes = (redirect) => redirect.op.includes(">")
+  && !(redirect.op.endsWith("&") && /^(\d+|-)$/.test(redirect.target));
+
+// The files an in-place editor (sed -i, perl -pi) names, or null when the
+// words are not such an editor.
+function edited(argv) {
+  const inPlace = (arg) => /^-[a-zA-Z]*i/.test(arg) || arg.startsWith("--in-place");
+  if (!["sed", "gsed", "perl"].includes(argv[0]) || !argv.some(inPlace)) return null;
+  const files = [];
+  let script = argv.includes("-e");
+  for (let at = 1; at < argv.length; at += 1) {
+    const arg = argv[at];
+    if (arg === "-e" || arg === "-f") {
+      at += 1;
+    } else if (inPlace(arg) && argv[at + 1] === "") {
+      at += 1;
+    } else if (arg.startsWith("-")) {
+      continue;
+    } else if (!script) {
+      script = true;
+    } else {
+      files.push(arg);
+    }
+  }
+  return files;
+}
+
+// A file that names no path yet: a placeholder (xargs {}) or a substitution.
+const unresolved = (file) => /\{\}|\$\(|`/.test(file);
 
 // The project files a command writes by script: sed -i or perl -i on them,
 // tee into them, or a > or >> redirect into them.
 function written(command, facts) {
   const argv = unwrap(command.argv);
   const name = argv[0] || "";
-  const files = [];
-  const inPlace = (arg) => /^-[a-zA-Z]*i/.test(arg) || arg.startsWith("--in-place");
-  if ((name === "sed" || name === "gsed" || name === "perl") && argv.some(inPlace)) {
-    let script = argv.includes("-e");
-    for (let at = 1; at < argv.length; at += 1) {
-      const arg = argv[at];
-      if (arg === "-e" || arg === "-f") {
-        at += 1;
-      } else if (inPlace(arg) && argv[at + 1] === "") {
-        at += 1;
-      } else if (arg.startsWith("-")) {
-        continue;
-      } else if (!script) {
-        script = true;
-      } else {
-        files.push(arg);
-      }
-    }
-  }
+  const files = (edited(argv) ?? []).filter((file) => !unresolved(file));
   if (name === "tee") files.push(...argv.slice(1).filter((arg) => !arg.startsWith("-")));
   for (const redirect of command.redirects) {
-    if (redirect.op.includes(">") && !redirect.op.endsWith("&")) files.push(redirect.target);
+    if (writes(redirect)) files.push(redirect.target);
   }
   return files.filter((file) => !OUTPUT.test(file) && projectFile(file, facts));
 }
 
+// An in-place editor whose files code cannot name, which go to the judge: one
+// given no file or a placeholder or substitution (xargs sed -i ..., sed -i
+// ... $(git ls-files)), or run by find -exec or fd -x.
+function blind(command) {
+  const argv = unwrap(command.argv);
+  const files = edited(argv);
+  if (files && (files.length === 0 || files.some(unresolved))) return true;
+  const runs = ["-exec", "-execdir", "-ok", "-okdir", "-x", "--exec", "-X", "--exec-batch"];
+  if (!["find", "fd", "fdfind"].includes(argv[0])) return false;
+  return argv.some((arg, at) => runs.includes(arg) && edited(unwrap(argv.slice(at + 1))) !== null);
+}
+
 // An interpreter running code given inline (python -c, node -e, a heredoc
-// into python), which code cannot read: those go to the judge.
-const INTERPRETERS = /^(python[0-9.]*|node|bun|deno|ruby|perl|php|bash|sh|zsh|osascript)$/;
+// into python), which code cannot read: those go to the judge. Runners that
+// start one (uv run, poetry run, npx) count as the interpreter they start.
+const INTERPRETERS = /^(python[0-9.]*|node|bun|deno|ruby|perl|php|lua|luajit|tsx|ts-node|bash|sh|zsh|osascript)$/;
+const RUNNERS = ["uv", "poetry", "pipenv", "pdm", "npx", "bunx", "pnpm", "yarn", "npm"];
 
 function inline(command) {
-  const argv = unwrap(command.argv);
-  return INTERPRETERS.test(argv[0] || "")
-    && (command.heredoc || argv.slice(1).some((arg) => ["-c", "-e", "--eval", "-p", "-"].includes(arg) || /^-[a-zA-Z]*[ce]$/.test(arg)));
+  let argv = unwrap(command.argv);
+  if (RUNNERS.includes(argv[0])) {
+    const at = argv.findIndex((arg, index) => index > 0 && INTERPRETERS.test(base(arg)));
+    if (at < 0) return false;
+    argv = unwrap(argv.slice(at));
+  }
+  const name = argv[0] || "";
+  if (!INTERPRETERS.test(name)) return false;
+  const inlineFlags = ["-c", "-e", "--eval", "-p", "--print", "-"];
+  return command.heredoc
+    || (name === "deno" && argv[1] === "eval")
+    || (name === "php" && argv.includes("-r"))
+    || argv.slice(1).some((arg) => inlineFlags.includes(arg) || /^-[a-zA-Z]*[ce]$/.test(arg));
 }
 
 export default {
@@ -149,7 +191,7 @@ export default {
   decide(facts) {
     const paths = { workspace: facts.workspace, workdir: "" };
     if (facts.commands.some((command) => written(command, paths).length > 0)) return "positive";
-    if (facts.commands.some(inline)) return null;
+    if (facts.commands.some((command) => inline(command) || blind(command))) return null;
     return "negative";
   },
 };

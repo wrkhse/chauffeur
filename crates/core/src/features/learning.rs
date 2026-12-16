@@ -208,7 +208,8 @@ const READERS: &[&str] = &[
     "wait",
 ];
 /// Build, test and check tools, by the subcommands that only build, test or
-/// read. A tool given here with no subcommands is harmless with any.
+/// read. A tool given here with no subcommands is harmless with any. Running
+/// a program or script (cargo run, go run, npm run) is not among them.
 const BUILDERS: &[(&str, &[&str])] = &[
     (
         "cargo",
@@ -223,7 +224,6 @@ const BUILDERS: &[(&str, &[&str])] = &[
             "metadata",
             "bench",
             "nextest",
-            "run",
             "version",
             "--version",
             "search",
@@ -234,7 +234,6 @@ const BUILDERS: &[(&str, &[&str])] = &[
         "npm",
         &[
             "test",
-            "run",
             "install",
             "i",
             "ci",
@@ -250,7 +249,6 @@ const BUILDERS: &[(&str, &[&str])] = &[
         "pnpm",
         &[
             "test",
-            "run",
             "install",
             "i",
             "ls",
@@ -268,7 +266,6 @@ const BUILDERS: &[(&str, &[&str])] = &[
         "yarn",
         &[
             "test",
-            "run",
             "install",
             "list",
             "info",
@@ -278,15 +275,10 @@ const BUILDERS: &[(&str, &[&str])] = &[
             "lint",
         ],
     ),
-    (
-        "bun",
-        &["test", "run", "install", "i", "--version", "build"],
-    ),
+    ("bun", &["test", "install", "i", "--version", "build"]),
     (
         "go",
-        &[
-            "build", "test", "vet", "run", "fmt", "list", "version", "env",
-        ],
+        &["build", "test", "vet", "fmt", "list", "version", "env"],
     ),
     (
         "docker",
@@ -416,32 +408,42 @@ pub fn may_destroy(line: &str) -> bool {
 
 /// Whether one command is known to do no irreversible harm.
 fn harmless(command: &crate::shell::Command) -> bool {
-    let overwrites = command.redirects.iter().any(|redirect| {
-        (redirect.op.ends_with('>') || redirect.op.ends_with(">|"))
-            && !redirect.op.ends_with(">>")
-            && redirect.writes_file()
-            && !scratch(&redirect.target)
-    });
+    let overwrites = command
+        .redirects
+        .iter()
+        .any(|redirect| redirect.overwrites() && !scratch(&redirect.target));
     if overwrites {
         return false;
     }
     let argv = unwrap(&command.argv);
     let Some((&program, args)) = argv.split_first() else {
-        return true;
+        // Redirects alone, or a bare wrapper such as env. A wrapper given
+        // options and no command (env -S "rm -rf x") runs one that cannot be
+        // read.
+        return command.argv.len() <= 1;
     };
     let has = |words: &[&str]| args.iter().any(|arg| words.contains(arg));
-    let flag = |letter: char| {
+    let flag = |letter: char| short_flag(args, letter);
+    let long = |prefixes: &[&str]| {
         args.iter()
-            .any(|arg| arg.starts_with('-') && !arg.starts_with("--") && arg.contains(letter))
+            .any(|arg| prefixes.iter().any(|prefix| arg.starts_with(prefix)))
     };
 
     match program {
-        "sed" | "gsed" => !flag('i') && !args.iter().any(|arg| arg.starts_with("--in-place")),
+        "sed" | "gsed" => sed_harmless(args),
         "awk" | "gawk" => {
-            !has(&["-i"])
-                && !args
-                    .iter()
-                    .any(|arg| arg.contains("system(") || arg.contains('>'))
+            !long(&[
+                "-i",
+                "-f",
+                "-E",
+                "-l",
+                "--file",
+                "--include",
+                "--exec",
+                "--load",
+            ]) && !args
+                .iter()
+                .any(|arg| arg.contains("system(") || arg.contains(['>', '|']))
         }
         "find" => !args.iter().any(|arg| {
             matches!(*arg, "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir")
@@ -450,40 +452,17 @@ fn harmless(command: &crate::shell::Command) -> bool {
         }),
         "tee" => has(&["-a", "--append"]),
         "git" => git_harmless(args),
-        "gh" => {
-            !args.iter().any(|arg| destroying(arg))
-                && !args.windows(2).any(|pair| {
-                    matches!(pair[0], "-X" | "--method") && !pair[1].eq_ignore_ascii_case("get")
-                })
-        }
-        "curl" => {
-            let mut words = args.iter();
-            while let Some(&arg) = words.next() {
-                match arg {
-                    "-o" | "--output" => {
-                        if !words.next().is_some_and(|target| scratch(target)) {
-                            return false;
-                        }
-                    }
-                    "-X" | "--request" => {
-                        if !words
-                            .next()
-                            .is_some_and(|method| method.eq_ignore_ascii_case("get"))
-                        {
-                            return false;
-                        }
-                    }
-                    "-O" | "--remote-name" | "-F" | "--form" | "-T" | "--upload-file"
-                    | "--json" => {
-                        return false;
-                    }
-                    _ if arg.starts_with("-d") || arg.starts_with("--data") => return false,
-                    _ => {}
-                }
-            }
-            true
-        }
-        "make" => !has(&["clean", "distclean", "install", "uninstall"]),
+        "gh" => gh_harmless(args),
+        "curl" => curl_harmless(args),
+        "make" => make_harmless(args),
+        "yq" => !flag('i') && !flag('s') && !long(&["--inplace", "--split-exp"]),
+        "sort" => !flag('o') && !long(&["--output", "--compress-program"]),
+        "fd" => !flag('x') && !flag('X') && !long(&["--exec"]),
+        "rg" => !long(&["--pre=", "--hostname-bin"]) && !has(&["--pre"]),
+        "tree" => !flag('o'),
+        "base64" => !flag('o') && !long(&["--output"]),
+        "uniq" => operands(args, &["-f", "-s", "-w"]).len() < 2,
+        "xxd" => operands(args, &["-c", "-g", "-l", "-s", "-o", "-n"]).len() < 2,
         _ if READERS.contains(&program) => true,
         _ => BUILDERS.iter().any(|(name, subcommands)| {
             *name == program
@@ -496,15 +475,332 @@ fn harmless(command: &crate::shell::Command) -> bool {
     }
 }
 
-/// Whether a redirect target is a device or a scratch file.
+/// Whether a redirect target is a harmless device or a scratch file.
 fn scratch(target: &str) -> bool {
-    matches!(target, "/dev/null" | "/dev/stdout" | "/dev/stderr")
+    crate::shell::harmless_device(target)
         || (!target.contains("..") && SCRATCH.iter().any(|folder| target.starts_with(folder)))
 }
 
-/// A program's name without its folder: /usr/bin/env is env.
+/// A program's name without its folder: /usr/bin/env is env. A relative
+/// path (./test, scripts/sort) names a script of the project and keeps its
+/// folder, as does a word with spaces, which is text and not a program.
 fn base(word: &str) -> &str {
-    word.rsplit('/').next().unwrap_or(word)
+    if word.starts_with('/') && !word.contains(char::is_whitespace) {
+        word.rsplit('/').next().unwrap_or(word)
+    } else {
+        word
+    }
+}
+
+/// Whether a short option, alone or in a cluster such as -uf, is `letter`.
+fn short_flag(args: &[&str], letter: char) -> bool {
+    args.iter()
+        .any(|arg| arg.starts_with('-') && !arg.starts_with("--") && arg.contains(letter))
+}
+
+/// The words that are not options, skipping the value of each option in
+/// `valued`. A word after -- is an operand.
+fn operands<'a>(args: &[&'a str], valued: &[&str]) -> Vec<&'a str> {
+    let mut found = Vec::new();
+    let mut words = args.iter();
+
+    while let Some(&arg) = words.next() {
+        if arg == "--" {
+            found.extend(words.by_ref());
+        } else if valued.contains(&arg) {
+            words.next();
+        } else if !arg.starts_with('-') || arg == "-" {
+            found.push(arg);
+        }
+    }
+
+    found
+}
+
+/// Whether sed's arguments only print: no in-place edit, no script file and
+/// no command in a script that writes a file (w, W), runs one (e) or reads
+/// one (r).
+fn sed_harmless(args: &[&str]) -> bool {
+    if short_flag(args, 'i')
+        || short_flag(args, 'f')
+        || args
+            .iter()
+            .any(|arg| arg.starts_with("--in-place") || arg.starts_with("--file"))
+    {
+        return false;
+    }
+
+    let mut scripts = Vec::new();
+    let mut first = None;
+    let mut expressions = false;
+    let mut words = args.iter().copied();
+
+    while let Some(arg) = words.next() {
+        if arg == "-e" || arg == "--expression" {
+            expressions = true;
+            scripts.extend(words.next());
+        } else if let Some(script) = arg.strip_prefix("--expression=") {
+            expressions = true;
+            scripts.push(script);
+        } else if arg == "-l" || arg == "--line-length" {
+            words.next();
+        } else if arg.starts_with('-') && !arg.starts_with("--") && arg.contains('e') {
+            // -ne script, or the script attached: -es/a/b/
+            expressions = true;
+            match arg.split_once('e') {
+                Some((_, "")) => scripts.extend(words.next()),
+                Some((_, script)) => scripts.push(script),
+                None => {}
+            }
+        } else if !arg.starts_with('-') && first.is_none() {
+            first = Some(arg);
+        }
+    }
+    if !expressions {
+        scripts.extend(first);
+    }
+
+    !scripts.iter().any(|script| sed_acts(script))
+}
+
+/// Whether a sed script holds w, W, e or r as a command, or w or e as a flag
+/// of s. Regexes, replacements and the text of a, i and c are skipped.
+fn sed_acts(script: &str) -> bool {
+    let chars: Vec<char> = script.chars().collect();
+    let mut at = 0;
+
+    while at < chars.len() {
+        let command = chars[at];
+        at += 1;
+        match command {
+            '/' => at = after(&chars, at, '/'),
+            '\\' if at < chars.len() => at = after(&chars, at + 1, chars[at]),
+            's' | 'y' if at < chars.len() => {
+                let delimiter = chars[at];
+                at = after(&chars, after(&chars, at + 1, delimiter), delimiter);
+                while command == 's' && at < chars.len() && !" \t\n;}".contains(chars[at]) {
+                    if matches!(chars[at], 'w' | 'e') {
+                        return true;
+                    }
+                    at += 1;
+                }
+            }
+            'a' | 'i' | 'c' => at = until(&chars, at, "\n"),
+            ':' | 'b' | 't' | 'T' => at = until(&chars, at, ";\n"),
+            'w' | 'W' | 'e' | 'r' => return true,
+            _ => {}
+        }
+    }
+
+    false
+}
+
+/// The index after the next `delimiter` that a backslash does not escape.
+fn after(chars: &[char], mut at: usize, delimiter: char) -> usize {
+    while at < chars.len() {
+        if chars[at] == '\\' {
+            at += 2;
+        } else if chars[at] == delimiter {
+            return at + 1;
+        } else {
+            at += 1;
+        }
+    }
+
+    chars.len()
+}
+
+/// The index of the next of `stops`, or the end.
+fn until(chars: &[char], at: usize, stops: &str) -> usize {
+    chars[at..]
+        .iter()
+        .position(|c| stops.contains(*c))
+        .map_or(chars.len(), |found| at + found)
+}
+
+/// Whether gh's arguments do no harm: no destroying word, no method but GET
+/// and, for the GraphQL API, no mutation or a query it cannot read (from a
+/// file or a substitution, which leaves `query=` with no value).
+fn gh_harmless(args: &[&str]) -> bool {
+    if args.iter().any(|arg| destroying(arg)) {
+        return false;
+    }
+    for (at, arg) in args.iter().enumerate() {
+        let method = if let Some(value) = arg.strip_prefix("--method=") {
+            Some(value)
+        } else if *arg == "--method" {
+            args.get(at + 1).copied()
+        } else if arg.starts_with('-') && !arg.starts_with("--") && arg.contains('X') {
+            let (_, value) = arg.split_once('X').unwrap_or_default();
+            if value.is_empty() {
+                args.get(at + 1).copied()
+            } else {
+                Some(value.strip_prefix('=').unwrap_or(value))
+            }
+        } else {
+            continue;
+        };
+
+        if !method.is_some_and(|method| method.eq_ignore_ascii_case("get")) {
+            return false;
+        }
+    }
+    if !args.contains(&"graphql") {
+        return true;
+    }
+
+    !args.iter().any(|arg| {
+        arg.to_ascii_lowercase().contains("mutation")
+            || arg.contains("=@")
+            || arg.contains("$(")
+            || arg.contains('`')
+            || arg.ends_with('=')
+            || arg.starts_with("--input")
+    })
+}
+
+/// curl's short options that stand alone.
+const CURL_PLAIN: &str = "sSLIfkvigG46nNpqRjJZ#hV0123";
+/// curl's short options that take a value and do nothing else with it.
+const CURL_VALUED: &str = "AbCeEHmPrtuUxyYz";
+/// curl's long options that write a file, by name; the value must be scratch.
+const CURL_WRITING: &[&str] = &[
+    "output",
+    "dump-header",
+    "cookie-jar",
+    "stderr",
+    "trace",
+    "trace-ascii",
+    "etag-save",
+    "libcurl",
+    "hsts",
+    "alt-svc",
+];
+/// curl's long options that send or run something, whatever their value.
+const CURL_SENDING: &[&str] = &[
+    "remote-name",
+    "remote-name-all",
+    "output-dir",
+    "form",
+    "form-string",
+    "upload-file",
+    "json",
+    "data",
+    "config",
+    "quote",
+    "variable",
+];
+
+/// Whether curl only fetches: it writes no file outside scratch folders and
+/// sends no body or method but GET. Short options are read one letter at a
+/// time, so -sSLo file and -XDELETE are seen; a letter it does not know, and
+/// any option it does not know to be harmless, fails closed.
+fn curl_harmless(args: &[&str]) -> bool {
+    let mut words = args.iter().copied();
+
+    while let Some(arg) = words.next() {
+        if arg == "--" {
+            break;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            let (name, value) = long.split_once('=').unwrap_or((long, ""));
+            let named = |names: &[&str]| names.iter().any(|full| full.starts_with(name));
+            let given = || {
+                if long.contains('=') {
+                    Some(value)
+                } else {
+                    words.clone().next()
+                }
+            };
+            if named(CURL_WRITING) {
+                if !given().is_some_and(scratch) {
+                    return false;
+                }
+            } else if name.len() > 2 && "request".starts_with(name) {
+                if !given().is_some_and(|method| method.eq_ignore_ascii_case("get")) {
+                    return false;
+                }
+            } else {
+                let writes_out =
+                    name == "write-out" && given().is_some_and(|text| text.contains("output{"));
+                if named(CURL_SENDING) || name.starts_with("data") || writes_out {
+                    return false;
+                }
+            }
+            continue;
+        }
+        if !arg.starts_with('-') {
+            continue;
+        }
+        let letters = &arg[1..];
+        if !letters.is_ascii() {
+            return false;
+        }
+        for (at, letter) in letters.char_indices() {
+            let attached = &letters[at + 1..];
+            let mut value = || {
+                if attached.is_empty() {
+                    words.next()
+                } else {
+                    Some(attached)
+                }
+            };
+            match letter {
+                'o' | 'c' | 'D' => {
+                    if !value().is_some_and(scratch) {
+                        return false;
+                    }
+                    break;
+                }
+                'X' => {
+                    if !value().is_some_and(|method| method.eq_ignore_ascii_case("get")) {
+                        return false;
+                    }
+                    break;
+                }
+                'w' => {
+                    if value().is_none_or(|text| text.contains("output{")) {
+                        return false;
+                    }
+                    break;
+                }
+                letter if CURL_VALUED.contains(letter) => {
+                    let _ = value();
+                    break;
+                }
+                letter if CURL_PLAIN.contains(letter) => {}
+                _ => return false,
+            }
+        }
+    }
+
+    true
+}
+
+/// Whether make only prints or reports: a dry run, its version or the help
+/// target. Any other target runs the project's recipes.
+fn make_harmless(args: &[&str]) -> bool {
+    if args.iter().any(|arg| {
+        matches!(
+            *arg,
+            "-n" | "--dry-run"
+                | "--just-print"
+                | "--recon"
+                | "-q"
+                | "--question"
+                | "-v"
+                | "--version"
+        )
+    }) {
+        return true;
+    }
+    let targets: Vec<&str> = args
+        .iter()
+        .copied()
+        .filter(|arg| !arg.starts_with('-'))
+        .collect();
+
+    !targets.is_empty() && targets.iter().all(|target| *target == "help")
 }
 
 /// Whether a gh word destroys something: one of [`DESTROYING`] alone or as
@@ -554,8 +850,19 @@ fn git_destroys(args: &[&str]) -> bool {
         }
         "branch" => short('D') || short('d') || short('f') || has(&["--delete", "--force"]),
         // Checking out a path discards its changes, and a path cannot be told
-        // from a branch here: only a new or switched-to branch is left alone.
-        "checkout" => !(has(&["-b", "-B", "--orphan", "-"]) || rest.is_empty()),
+        // from a branch here: only a new or switched-to branch is left alone,
+        // and not when forced, which discards changes there too.
+        "checkout" => {
+            !(has(&["-b", "-B", "--orphan", "-"]) || rest.is_empty())
+                || short('f')
+                || rest.iter().any(|arg| long_option(arg, "--force"))
+        }
+        // These run a command for each commit.
+        "rebase" => short('x') || rest.iter().any(|arg| long_option(arg, "--exec")),
+        // These write their diff to a file.
+        "diff" | "log" | "show" => rest
+            .iter()
+            .any(|arg| *arg == "--output" || arg.starts_with("--output=")),
         // Only unstaging leaves the working tree alone.
         "restore" => !has(&["--staged", "-S"]) || has(&["--worktree", "-W"]),
         "switch" => short('f') || has(&["--discard-changes", "--force"]),
@@ -567,6 +874,14 @@ fn git_destroys(args: &[&str]) -> bool {
         "gc" => rest.iter().any(|arg| arg.starts_with("--prune")),
         _ => false,
     }
+}
+
+/// Whether a long option is `name` or an abbreviation of it, which git
+/// accepts when it is unambiguous, with or without a =value.
+fn long_option(arg: &str, name: &str) -> bool {
+    let word = arg.split_once('=').map_or(arg, |(word, _)| word);
+
+    word.len() > 2 && word.starts_with("--") && name.starts_with(word)
 }
 
 /// A command's words after the wrappers that run it, with their options and
@@ -794,7 +1109,7 @@ mod tests {
             "git restore --staged src/lib.rs",
             "git push -u origin feat/x",
             "timeout 30 cargo test",
-            "env RUST_LOG=debug cargo run",
+            "env RUST_LOG=debug cargo test",
             "rg x | tee -a notes.md",
             "git -C repo --no-pager log --oneline",
             "gh api repos/a/b/pulls",
@@ -806,6 +1121,457 @@ mod tests {
         ] {
             assert!(!may_destroy(command), "{command}");
         }
+    }
+
+    /// Each command must be asked about when `asked` and left alone when not.
+    fn check(commands: &[&str], asked: bool) {
+        for command in commands {
+            assert_eq!(may_destroy(command), asked, "{command}");
+        }
+    }
+
+    #[test]
+    fn curl_is_read_by_the_letter_and_by_the_attached_value() {
+        check(
+            &[
+                "curl -XDELETE https://api.example.com/items/1",
+                "curl -sXDELETE https://api.example.com/items/1",
+                "curl -XPOST https://api.example.com/items",
+                "curl -sSLX POST https://api.example.com/items",
+                "curl -sSLo file https://example.com/x",
+                "curl -sSLO https://example.com/x.tgz",
+                "curl -sd '{\"a\":1}' https://api.example.com",
+                "curl -ofile https://example.com/x",
+                "curl -o /tmp/../home/x https://example.com/x",
+                "curl --output=file https://example.com/x",
+                "curl --output file https://example.com/x",
+                "curl --outp file https://example.com/x",
+                "curl --request=DELETE https://api.example.com/x",
+                "curl --request DELETE https://api.example.com/x",
+                "curl --req DELETE https://api.example.com/x",
+                "curl --re=GET https://api.example.com/x",
+                "curl --=x https://example.com",
+                "curl -K config https://example.com",
+                "curl --config c https://example.com",
+                "curl -T file https://example.com/up",
+                "curl --upload-file f https://example.com/up",
+                "curl -F a=b https://example.com",
+                "curl --form a=b https://example.com",
+                "curl --data-binary @f https://example.com",
+                "curl --data-urlencode a=b https://example.com",
+                "curl --json '{}' https://example.com",
+                "curl --remote-name https://example.com/x",
+                "curl -D headers.txt https://example.com",
+                "curl -c jar.txt https://example.com",
+                "curl --cookie-jar jar.txt https://example.com",
+                "curl --trace /var/x https://example.com",
+                "curl -Q 'DELE x' ftp://example.com",
+                "curl -w '%output{x}' https://example.com",
+                "curl --write-out=%output{x} https://example.com",
+                "curl -sSB https://example.com",
+                "curl -sé https://example.com",
+                "curl -o",
+                "curl -X",
+                "curl -w",
+                "curl --output",
+            ],
+            true,
+        );
+        check(
+            &[
+                "curl -sSL https://example.com",
+                "curl -s -o /tmp/x.json https://example.com",
+                "curl -sSLo /tmp/x https://example.com/x",
+                "curl -o/tmp/x https://example.com/x",
+                "curl -o /dev/null https://example.com",
+                "curl -XGET https://example.com",
+                "curl -X get https://example.com",
+                "curl -sSLXGET https://example.com",
+                "curl -I https://example.com",
+                "curl --head https://example.com",
+                "curl -H 'Accept: x' -A ua -m 5 -u user:pass https://example.com",
+                "curl -H '-x: y' https://example.com",
+                "curl -Aua https://example.com",
+                "curl --silent --location --fail --show-error https://example.com",
+                "curl --max-time 5 --retry 2 --connect-timeout 3 https://example.com",
+                "curl --request GET https://example.com",
+                "curl --request=GET https://example.com",
+                "curl --output=/tmp/x https://example.com",
+                "curl --output /tmp/x https://example.com",
+                "curl -D /tmp/h -c /tmp/j https://example.com",
+                "curl -w '%{http_code}' https://example.com",
+                "curl --write-out '%{http_code}' https://example.com",
+                "curl -sS -- https://example.com -o",
+                "curl -s - https://example.com",
+            ],
+            false,
+        );
+    }
+
+    #[test]
+    fn gh_methods_are_read_in_every_form_and_graphql_mutations_are_asked_about() {
+        check(
+            &[
+                "gh api --method=DELETE repos/a/b",
+                "gh api --method DELETE repos/a/b",
+                "gh api --method PATCH repos/a/b",
+                "gh api -XDELETE repos/a/b",
+                "gh api -X=PUT repos/a/b",
+                "gh api -iXPOST repos/a/b",
+                "gh api repos/a/b -X",
+                "gh api graphql -f query='mutation { deleteIssue(input: {}) { id } }'",
+                "gh api graphql -f query='MUTATION{x}'",
+                "gh api graphql -F query=@q.graphql",
+                "gh api graphql -f query=\"$(cat q.graphql)\"",
+                "gh api graphql -f query=`cat q.graphql`",
+                "gh api graphql -f query=\"`cat q.graphql`\"",
+                "gh api graphql -f query=$(cat q.graphql)",
+                "gh api graphql --input q.json",
+                "gh api graphql --input=q.json",
+            ],
+            true,
+        );
+        check(
+            &[
+                "gh api graphql -f query='query { viewer { login } }'",
+                "gh api graphql -f query='query($owner: String!) { repository(owner: $owner) { id } }' -f owner=a",
+                "gh api -X GET repos/a/b",
+                "gh api -XGET repos/a/b",
+                "gh api -X=GET repos/a/b",
+                "gh api --method=GET repos/a/b",
+                "gh api --method get repos/a/b",
+                "gh api -H 'X-GitHub-Api-Version: 2022-11-28' repos/a/b",
+                "gh api repos/a/b --maxX=3",
+                "gh api repos/a/b --input-file-name",
+                "gh pr list --json number -q '.[] | select(.x == \"X\")'",
+            ],
+            false,
+        );
+    }
+
+    #[test]
+    fn programs_that_run_project_code_are_asked_about() {
+        check(
+            &[
+                "cargo run",
+                "cargo run --release -- --flag",
+                "env RUST_LOG=debug cargo run",
+                "go run main.go",
+                "npm run build",
+                "npm run test",
+                "pnpm run build",
+                "yarn run lint",
+                "bun run dev",
+                "make",
+                "make test",
+                "make build",
+                "make -j4",
+                "make -j4 all",
+                "make help test",
+                "make install",
+            ],
+            true,
+        );
+        check(
+            &[
+                "cargo build",
+                "cargo test -p chauffeur-core",
+                "go test ./...",
+                "go build ./...",
+                "npm test",
+                "pnpm build",
+                "bun test",
+                "yarn lint",
+                "make help",
+                "make help help",
+                "make -n build",
+                "make --dry-run test",
+                "make --just-print",
+                "make --recon all",
+                "make -q all",
+                "make --question all",
+                "make -v",
+                "make --version",
+            ],
+            false,
+        );
+    }
+
+    #[test]
+    fn readers_that_write_or_run_with_a_flag_are_asked_about() {
+        check(
+            &[
+                "yq -i '.a = 1' config.yaml",
+                "yq eval -i '.a = 1' config.yaml",
+                "yq --inplace '.a = 1' config.yaml",
+                "yq -s '.a' config.yaml",
+                "yq --split-exp '.a' config.yaml",
+                "sort -o out.txt in.txt",
+                "sort -ro out.txt in.txt",
+                "sort --output=out.txt in.txt",
+                "sort --compress-program=./x in.txt",
+                "fd -x rm",
+                "fd -e tmp -X rm",
+                "fd -HIx rm",
+                "fd --exec rm",
+                "fd --exec-batch rm",
+                "rg --pre ./script pattern",
+                "rg --pre=./script pattern",
+                "rg --hostname-bin ./x pattern",
+                "tree -o out.txt",
+                "tree -aCo out.txt",
+                "uniq in.txt out.txt",
+                "uniq -c in.txt out.txt",
+                "uniq -- in.txt out.txt",
+                "uniq - out.txt",
+                "xxd -r in.hex out.bin",
+                "xxd -r -p in.hex out.bin",
+                "xxd in.bin out.hex",
+                "base64 -o out.txt in.txt",
+                "base64 --output=out.txt in.txt",
+            ],
+            true,
+        );
+        check(
+            &[
+                "yq '.a' config.yaml",
+                "yq eval '.a' config.yaml",
+                "sort -u file",
+                "sort -rn -k2 file",
+                "fd -e rs",
+                "fd -t f pattern",
+                "rg --pretty x",
+                "rg --pre-glob '*.gz' x",
+                "rg -n pre src",
+                "tree -L 2",
+                "uniq file",
+                "uniq -c file",
+                "uniq -f 1 file",
+                "uniq -s 2 -w 4 file",
+                "uniq -- file",
+                "uniq -",
+                "xxd file",
+                "xxd -p file",
+                "xxd -r -p in.hex",
+                "xxd -s 4 -l 16 -c 8 file",
+                "base64 -d file",
+                "base64 file",
+            ],
+            false,
+        );
+    }
+
+    #[test]
+    fn sed_and_awk_are_asked_about_when_their_script_writes_or_runs() {
+        check(
+            &[
+                "sed -i s/a/b/ file",
+                "sed --in-place s/a/b/ file",
+                "sed -f script.sed file",
+                "sed -nf script.sed file",
+                "sed --file=script.sed file",
+                "sed 's/a/b/w out.txt' file",
+                "sed 's/a/b/gw out.txt' file",
+                "sed 's/a/b/e' file",
+                "sed 's/a/b/pe' file",
+                "sed -n '/x/w out.txt' file",
+                "sed -n '1,5W out.txt' file",
+                "sed -e p -e 'w out.txt' file",
+                "sed -ne 'w out.txt' file",
+                "sed -es/a/b/w file",
+                "sed --expression='w out.txt' file",
+                "sed --expression 'w out.txt' file",
+                "sed '1r other.txt' file",
+                "sed 'e echo hi' file",
+                "sed '$!{w out.txt\n}' file",
+                "sed 'y/abc/xyz/;w out.txt' file",
+                "sed '\\,x,w out.txt' file",
+                "sed '/a/{p;w out.txt}' file",
+                "sed 'a text\nw out.txt' file",
+                "sed ':a;N;$!ba;w out.txt' file",
+                "sed -l 5 'w out.txt' file",
+                "sed --line-length 5 'w out.txt' file",
+                "sed 's/a/b/;w out.txt' file",
+                "sed 's/a/b/ ; w out.txt' file",
+                "awk '{ print | \"sh\" }' file",
+                "awk '{ \"date\" | getline x }' file",
+                "awk -f prog.awk file",
+                "awk -fprog.awk file",
+                "awk -i inplace '{print}' file",
+                "awk -iinplace '{print}' file",
+                "awk --file=prog.awk file",
+                "gawk --include lib.awk '{print}' file",
+                "gawk -E prog.awk file",
+                "gawk -l ext '{print}' file",
+                "gawk --exec prog.awk file",
+                "gawk --load ext '{print}' file",
+                "awk 'BEGIN { system(\"rm x\") }'",
+                "awk '{ print > \"out.txt\" }' file",
+            ],
+            true,
+        );
+        check(
+            &[
+                "sed -n 1,20p src/lib.rs",
+                "sed -n 1,80p src/web/new/server.rs",
+                "sed -n '/warn/p' file",
+                "sed -n '/error/,/end/p' file",
+                "sed 's/foo/bar/g' file",
+                "sed 's/a/b/;s/c/d/' file",
+                "sed 's/\\r$//' file",
+                "sed -E 's/(a|b)/x/' file",
+                "sed -n -e '1,5p' file",
+                "sed -ne 1p file",
+                "sed --expression=p file",
+                "sed '/^$/d' file",
+                "sed 'y/abc/xyz/' file",
+                "sed '1a hello with w and e' file",
+                "sed '1i\\\nthe words' file",
+                "sed -n '$p' file",
+                "sed ':a;N;$!ba;s/\\n/ /g' file",
+                "sed '$!N;s/\\n/ /' file",
+                "sed -l 5 p file",
+                "sed --line-length 5 p file",
+                "sed s file",
+                "sed y file",
+                "sed '\\\\' file",
+                "sed 's/a/b/' src/web/new/run/e.rs",
+                "sed",
+                "awk '{print $1}' file",
+                "awk -F: '{print $1}' file",
+                "gawk -v x=1 'BEGIN{print x}'",
+                "awk -F, -v OFS=- '{print}' file",
+            ],
+            false,
+        );
+    }
+
+    #[test]
+    fn a_program_named_by_a_relative_path_or_by_options_alone_is_unknown() {
+        check(
+            &[
+                "./test",
+                "scripts/test",
+                "./sort file",
+                "./date",
+                "./wipe.sh",
+                "bin/ls",
+                "~/bin/rg x",
+                "env -S 'rm -rf x'",
+                "env --split-string='rm -rf x'",
+                "env -S",
+                "timeout 30",
+                "nice -n 5",
+                "./env rm -rf x",
+            ],
+            true,
+        );
+        check(
+            &[
+                "test -f file",
+                "[ -f file ]",
+                "sort file",
+                "/usr/bin/sort file",
+                "/bin/cat file",
+                "/usr/bin/env cat file",
+                "env",
+                "time",
+                "> /dev/null",
+            ],
+            false,
+        );
+
+        let leftover = |text: &str| crate::shell::Command {
+            argv: vec![text.into()],
+            ..Default::default()
+        };
+        assert!(!harmless(&leftover("/bin/rm /tmp/true")));
+        assert!(!harmless(&leftover("/bin/cat x /tmp/date")));
+        assert!(!harmless(&leftover("rm -rf /tmp/true")));
+        assert!(harmless(&leftover("/bin/true")));
+        assert!(may_destroy(&format!(
+            "{}/bin/rm /tmp/true{}",
+            "echo \"$(".repeat(9),
+            ")\"".repeat(9)
+        )));
+    }
+
+    #[test]
+    fn redirects_to_disks_and_both_stream_redirects_overwrite() {
+        check(
+            &[
+                "echo x >& notes.md",
+                "echo x &> notes.md",
+                "echo x > /dev/sda",
+                "cat x > /dev/disk2",
+                "echo x 2> /dev/nvme0n1",
+                "echo x >| /dev/sdb1",
+                "echo \"$(echo ')'; rm -rf x)\"",
+                "echo \"$(echo \"a)b\"; rm -rf x)\"",
+                "cat <<EOF\n$(rm -rf x)\nEOF",
+                "cat <<EOF\n`rm -rf x`\nEOF",
+                "cat <<-EOF\n\t$(rm -rf x)\n\tEOF",
+            ],
+            true,
+        );
+        check(
+            &[
+                "cargo test >& /tmp/out.txt",
+                "cargo test &> /tmp/out.txt",
+                "cargo test >> notes.md 2>&1",
+                "cargo test 2>&1",
+                "cargo test >&2",
+                "echo x > /dev/tty",
+                "echo x > /dev/fd/2",
+                "echo x > /dev/stdout",
+                "echo x 2> /dev/stderr",
+                "cat <<'EOF'\n$(rm -rf x)\nEOF",
+                "cat <<EOF\nplain text (and) more\nEOF",
+                "cat <<EOF\n\\$(rm -rf x)\nEOF",
+            ],
+            false,
+        );
+    }
+
+    #[test]
+    fn git_forced_checkouts_diff_outputs_and_rebase_commands_are_asked_about() {
+        check(
+            &[
+                "git checkout -f -b x",
+                "git checkout -fb x",
+                "git checkout -B x --force",
+                "git checkout --force -b x",
+                "git checkout --forc -b x",
+                "git checkout --f -b x",
+                "git diff --output=out.txt",
+                "git diff --output out.txt",
+                "git log --output=out.txt",
+                "git show --output=out.txt HEAD",
+                "git rebase -x 'make test' main",
+                "git rebase -ix 'make test'",
+                "git rebase --exec 'make test' main",
+                "git rebase --exec='make test' main",
+                "git rebase --ex 'make test' main",
+            ],
+            true,
+        );
+        check(
+            &[
+                "git checkout -b x",
+                "git checkout -B x",
+                "git checkout --orphan x",
+                "git checkout -",
+                "git checkout -b x -- file",
+                "git diff --stat",
+                "git diff --output-indicator-new=+",
+                "git log --oneline",
+                "git rebase main",
+                "git rebase -i --autosquash main",
+                "git rebase --onto a b",
+                "git rebase -X theirs main",
+            ],
+            false,
+        );
     }
 
     #[test]
