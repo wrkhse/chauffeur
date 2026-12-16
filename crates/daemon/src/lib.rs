@@ -169,7 +169,7 @@ impl DaemonOptions {
 pub async fn serve(options: DaemonOptions) -> Result<(), String> {
     let address = options.address;
     let system_two = reasoning::factory(&options.config_dir)?;
-    let mut judge = JudgeConfig::from_env()?;
+    let mut judge = JudgeConfig::load(&options.config_dir)?;
 
     if let Some(profile) = judge.review_profile() {
         reasoning::require_profile(&options.config_dir, profile)?;

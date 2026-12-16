@@ -169,9 +169,10 @@ settles the judge, so a verdict is always acted on. The design and migration
 are in `docs/plans/judge.md`.
 
 - **Hosted judges:** Google's Gemini Decision 2 is the default; Jev (TypeSafe
-  AI), SubQ Snap and GLiDE are optional. `CHAUFFEUR_JUDGE` selects `gemini`, `jev`,
-  `subq` or `glide`. `CHAUFFEUR_JUDGE_FALLBACK` explicitly enables another judge,
-  requiring its API key too. The shared HTTP client
+  AI), SubQ Snap and GLiDE are optional. `judge.json`'s `system_one` registers
+  each model (format, endpoint, model, the variable holding its key) and the
+  `order` they are tried in: each next model answers only when the one before
+  fails, and only the models chosen need their keys. The shared HTTP client
   validates every answer and records the provider name. Failure or invalid
   answers trigger fallback, not low confidence. After a failure the primary
   cools down for 60 seconds, then the next call probes it again. Each attempt
@@ -1044,21 +1045,10 @@ compiled in and need a rebuild.
 
 | Variable                  | Default                                                      |
 | ------------------------- | ------------------------------------------------------------ |
-| `CHAUFFEUR_JUDGE`         | `gemini`; also accepts `jev`, `subq` or `glide`            |
-| `CHAUFFEUR_JUDGE_FALLBACK` | unset; `gemini`, `jev`, `subq`, `glide`, or `none`        |
-| `CHAUFFEUR_JUDGE_ESCALATE` | unset; a second judge for low-confidence answers           |
-| `CHAUFFEUR_JUDGE_ESCALATE_BELOW` | `0.6`; effective confidence below which answers escalate |
-| `CHAUFFEUR_JUDGE_REVIEW`  | unset; System Two profile for answers both judges doubt     |
 | `GEMINI_API_KEY`          | required when Gemini is selected (the default)               |
-| `GEMINI_BASE_URL`         | `https://generativelanguage.googleapis.com`                   |
-| `GEMINI_DEFAULT_MODEL`    | `gemini-decision-2`                                          |
 | `FASTINO_API_KEY`         | required when GLiDE is selected anywhere                     |
 | `TYPESAFE_API_KEY`        | required when Jev is selected as primary or fallback         |
-| `TYPESAFE_BASE_URL`       | `https://api.typesafe.ai`                                    |
-| `TYPESAFE_DEFAULT_MODEL`  | `jev-latest`                                                 |
 | `SUBQ_API_KEY`            | required when SubQ is selected as primary or fallback        |
-| `SUBQ_BASE_URL`           | `https://api.subq.ai`                                       |
-| `SUBQ_DEFAULT_MODEL`      | `subq-snap-preview`                                         |
 | `CHAUFFEUR_CONFIG_DIR`    | `~/.config/chauffeur`                                        |
 | `CHAUFFEUR_SKILLS_DIR`    | the plugin package's `skills/`, else `$CHAUFFEUR_CONFIG_DIR/skills` |
 | `CHAUFFEUR_STATE_DIR`     | `$XDG_STATE_HOME/chauffeur`, else `~/.local/state/chauffeur` |

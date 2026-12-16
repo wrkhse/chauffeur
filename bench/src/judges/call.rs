@@ -135,7 +135,7 @@ impl Caller {
             .map_err(|error| format!("HTTP {status}: decode reply: {error}"))?;
 
         if !status.is_success() {
-            return Err(format!("HTTP {status}: {}", clip(&reply.to_string())));
+            return Err(format!("HTTP {status}{}", error_status(&reply)));
         }
         Ok(reply)
     }
@@ -181,6 +181,18 @@ fn expand(url: &str, judge: &str) -> Result<String, String> {
     out.push_str(rest);
 
     Ok(out)
+}
+
+/// A failed reply's canonical status, as Google's APIs name it in
+/// `{"error": {"status": ...}}`, and nothing else from it: the rest may quote the
+/// context that was judged.
+fn error_status(reply: &Value) -> String {
+    reply["error"]["status"]
+        .as_str()
+        .filter(|status| {
+            status.len() <= 40 && status.chars().all(|c| c.is_ascii_uppercase() || c == '_')
+        })
+        .map_or_else(String::new, |status| format!(": {status}"))
 }
 
 fn clip(text: &str) -> String {

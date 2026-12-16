@@ -78,64 +78,48 @@ failure postures do not change when the provider changes.
 
 ## Selection
 
-Set these in the environment that starts the daemon, then restart it. Exporting
-variables in a terminal does not change an already running daemon.
+The judges are named in [`skills/config/judge.json`](../skills/config/judge.json)
+under `system_one`, and chosen in yours, `~/.config/chauffeur/judge.json`, which
+overlays it: a model you add joins the shipped ones, and an `order` you set
+replaces the shipped one. Restart the daemon after changing it.
 
-Gemini only, the default:
-
-```sh
-export GEMINI_API_KEY=...
-export CHAUFFEUR_JUDGE=gemini
-export CHAUFFEUR_JUDGE_FALLBACK=none
+```json
+{
+  "system_one": {
+    "models": {
+      "gemini": { "format": "gemini", "endpoint": "https://generativelanguage.googleapis.com",
+                  "model": "gemini-decision-2", "key": { "env": "GEMINI_API_KEY" } },
+      "jev":    { "format": "systemone", "endpoint": "https://api.typesafe.ai",
+                  "model": "jev-latest", "key": { "env": "TYPESAFE_API_KEY" } }
+    },
+    "order": ["gemini"],
+    "escalate": null
+  }
+}
 ```
 
-Jev only:
+- `models`: each model's `format` (`gemini` for Google's Decisions API,
+  `systemone` for Jev and SubQ, `glide` for Fastino), its `endpoint` and
+  `model`, the environment variable holding its `key`, and an optional
+  `timeout_ms` (3,000 by default). Gemini, Jev, SubQ and GLiDE ship.
+- `order`: the first model answers; each next one answers only when the one
+  before it fails (see Fallback below). `["jev", "subq"]` is Jev with SubQ as its
+  fallback; `["subq"]` is SubQ alone.
+- `escalate`: a second opinion on doubtful answers (see Confidence escalation).
 
-```sh
-export TYPESAFE_API_KEY=...
-export CHAUFFEUR_JUDGE=jev
-export CHAUFFEUR_JUDGE_FALLBACK=none
-```
+Keys stay in the environment: only the models in `order` and `escalate.to` need
+theirs, and a key alone never enables a model. A name `models` does not define,
+a name listed twice, or a missing key for a chosen model stops startup with a
+configuration error. Models are read from the shipped file and yours only,
+never from a project's `.chauffeur/`: an entry is a network endpoint, so a cloned
+repository could otherwise send what Chauffeur judges wherever it chose.
 
-Jev primary, SubQ fallback:
-
-```sh
-export TYPESAFE_API_KEY=...
-export SUBQ_API_KEY=...
-export CHAUFFEUR_JUDGE=jev
-export CHAUFFEUR_JUDGE_FALLBACK=subq
-```
-
-SubQ primary, Jev fallback:
-
-```sh
-export TYPESAFE_API_KEY=...
-export SUBQ_API_KEY=...
-export CHAUFFEUR_JUDGE=subq
-export CHAUFFEUR_JUDGE_FALLBACK=jev
-```
-
-For SubQ alone, select `subq` and set fallback to `none`; no TypeSafe key is
-required. An unset or empty fallback also means none. A key alone never enables
-a provider. Unknown names, identical primary and fallback, or missing credentials
-for a selected provider stop startup with a configuration error.
-
-GLiDE alone uses `CHAUFFEUR_JUDGE=glide` and `FASTINO_API_KEY`.
-To keep Jev primary and use GLiDE only on provider failure, set
-`CHAUFFEUR_JUDGE=jev` and `CHAUFFEUR_JUDGE_FALLBACK=glide` with both keys.
-This is **not** confidence-based escalation: low-confidence valid answers
-remain final. Merely setting `FASTINO_API_KEY` changes nothing.
-
-Provider-specific overrides:
-
-- `GEMINI_BASE_URL`, default `https://generativelanguage.googleapis.com`.
-- `GEMINI_DEFAULT_MODEL`, default `gemini-decision-2`.
-- `TYPESAFE_BASE_URL`, default `https://api.typesafe.ai`.
-- `TYPESAFE_DEFAULT_MODEL`, default `jev-latest`.
-- `SUBQ_BASE_URL`, default `https://api.subq.ai`.
-- `SUBQ_DEFAULT_MODEL`, default `subq-snap-preview`.
-- `FASTINO_BASE_URL`, default `https://api.fastino.ai`.
-- `FASTINO_DEFAULT_MODEL`, default `fastino/GLiDE`.
+The variables that chose judges before (`CHAUFFEUR_JUDGE`,
+`CHAUFFEUR_JUDGE_FALLBACK`, `CHAUFFEUR_JUDGE_ESCALATE`,
+`CHAUFFEUR_JUDGE_ESCALATE_BELOW`, `CHAUFFEUR_JUDGE_REVIEW`) still work and
+override the file, with a warning at startup; they will be removed. The
+`*_BASE_URL` and `*_DEFAULT_MODEL` variables are replaced by each model's
+`endpoint` and `model`.
 
 GLiDE always sends `store: false` and accepts Bearer authentication. Its
 integer `score` is the winning level, not Chauffeur's weighted score: the
@@ -170,16 +154,19 @@ sensitive even though the engine redacts known credential shapes.
 ## Confidence escalation
 
 Fallback answers failures; escalation answers doubt. It is off unless
-`CHAUFFEUR_JUDGE_ESCALATE` names a second judge:
+`system_one.escalate` names a second model:
 
-```sh
-export TYPESAFE_API_KEY=...
-export FASTINO_API_KEY=...
-export CHAUFFEUR_JUDGE=jev
-export CHAUFFEUR_JUDGE_ESCALATE=glide
-export CHAUFFEUR_JUDGE_ESCALATE_BELOW=0.6        # the default
-export CHAUFFEUR_JUDGE_REVIEW=system-one-review  # optional System Two step
+```json
+{
+  "system_one": {
+    "order": ["jev"],
+    "escalate": { "to": "glide", "below": 0.6, "review": "system-one-review" }
+  }
+}
 ```
+
+`below` is 0.6 by default; `review`, an optional System Two step, names a
+profile in `system_two.profiles`.
 
 - The primary (with its fallback, if any) answers every question first.
 - Each answer a second opinion could change is asked again of the escalation
@@ -197,7 +184,7 @@ export CHAUFFEUR_JUDGE_REVIEW=system-one-review  # optional System Two step
   passed 35, with GLiDE 35, with GLiDE and the System Two review 36, at median
   0.35 s, 0.81 s and 0.81 s (p90 0.63 s, 1.3 s and 3.9 s). The escalation judge's answers replace the
   first judge's: it was benchmarked as the more accurate judge.
-- With `CHAUFFEUR_JUDGE_REVIEW`, answers still under the bar go to that
+- With `escalate.review`, answers still under the bar go to that
   System Two profile, which answers each from the state or abstains. An
   abstention keeps the escalation judge's answer. System Two must be enabled
   in `judge.json`; an unknown profile stops startup. The review sends the most

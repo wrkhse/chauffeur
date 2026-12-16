@@ -36,9 +36,7 @@ try {
   const env = {
       ...process.env,
       HOME: root,
-      TYPESAFE_API_KEY: "test-never-used",
-      CHAUFFEUR_JUDGE: "jev",
-      CHAUFFEUR_JUDGE_FALLBACK: "none",
+      GEMINI_API_KEY: "test-never-used",
       CHAUFFEUR_CONFIG_DIR: join(root, "config"),
       CHAUFFEUR_STATE_DIR: join(root, "state"),
       CHAUFFEUR_SKILLS_DIR: skills,

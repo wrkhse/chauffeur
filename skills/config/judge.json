@@ -1,4 +1,44 @@
 {
+  "system_one": {
+    "models": {
+      "gemini": {
+        "format": "gemini",
+        "endpoint": "https://generativelanguage.googleapis.com",
+        "model": "gemini-decision-2",
+        "key": {
+          "env": "GEMINI_API_KEY"
+        }
+      },
+      "jev": {
+        "format": "systemone",
+        "endpoint": "https://api.typesafe.ai",
+        "model": "jev-latest",
+        "key": {
+          "env": "TYPESAFE_API_KEY"
+        }
+      },
+      "subq": {
+        "format": "systemone",
+        "endpoint": "https://api.subq.ai",
+        "model": "subq-snap-preview",
+        "key": {
+          "env": "SUBQ_API_KEY"
+        }
+      },
+      "glide": {
+        "format": "glide",
+        "endpoint": "https://api.fastino.ai",
+        "model": "fastino/GLiDE",
+        "key": {
+          "env": "FASTINO_API_KEY"
+        }
+      }
+    },
+    "order": [
+      "gemini"
+    ],
+    "escalate": null
+  },
   "routes": {
     "model-router/renew_context": "facts"
   },

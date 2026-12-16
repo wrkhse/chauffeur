@@ -26,6 +26,13 @@ struct JudgeFile {
     #[serde(default)]
     #[expect(dead_code, reason = "System Two's profiles are read where they run")]
     system_two: IgnoredAny,
+    /// Read by [`crate::judge`].
+    #[serde(default)]
+    #[expect(
+        dead_code,
+        reason = "System One's models are read where its judge is built"
+    )]
+    system_one: IgnoredAny,
 }
 
 /// The routes, from the shipped `judge.json` overlaid by yours in
