@@ -23,7 +23,7 @@ pub struct SkillExposureConfig {
     /// Who picks a prompt's or request's skills: the agent, from the closest
     /// few listed with their descriptions, or Jev, judging each one.
     pub pick: Pick,
-    /// With `pick: agent`, how many of the closest skills are listed.
+    /// With an offer mode, how many skills are listed.
     pub offer: usize,
     /// A skill the request needs attaches on a confident yes at this bar.
     pub needed: Threshold,
@@ -52,6 +52,9 @@ pub enum Pick {
     Agent,
     /// Jev judges each ranked skill and the needed ones are attached.
     Judge,
+    /// Jev filters prompt candidates; the agent chooses which to load.
+    #[serde(rename = "judge-offer")]
+    JudgeOffer,
 }
 
 /// The skill questions to System One and the messages delivered with a skill.
@@ -322,10 +325,14 @@ mod tests {
     fn the_agent_picks_from_the_closest_three_unless_you_choose_jev() {
         let config = SkillExposureConfig::default();
         let jev = load("pick", r#"{ "pick": "judge", "offer": 5 }"#).unwrap();
+        let filtered = load("judge-offer", r#"{ "pick": "judge-offer" }"#).unwrap();
+        let unknown = load("unknown-pick", r#"{ "pick": "judg" }"#).unwrap_err();
         let none = load("offer", r#"{ "offer": 0 }"#).unwrap_err();
 
         assert_eq!((config.pick, config.offer), (Pick::Agent, 3));
         assert_eq!((jev.pick, jev.offer), (Pick::Judge, 5));
+        assert_eq!(filtered.pick, Pick::JudgeOffer);
+        assert!(unknown.contains("judg"), "{unknown}");
         assert!(none.contains("offer must be in 1..=16"), "{none}");
     }
 
