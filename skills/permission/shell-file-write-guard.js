@@ -53,10 +53,20 @@ function projectFile(path, facts) {
 }
 
 // Output that is a log or a result, not a project file: a .out, .diff or
-// .patch file, a file under a logs, output or results folder, or a file whose
-// own name ends in log, output or result, such as build-output.txt or
-// results.json. CHANGELOG.md, login.ts and results.rs are project files.
-const OUTPUT = /\.(out|diff|patch)$|(^|\/)(logs?|output|results?)\/|(^|\/)([^/]*[-_.])?(logs?|outputs?|results?)(\.(txt|json|log|out))?$/i;
+// .patch file, a file under a top-level logs, output or results folder, or a
+// file whose own name ends in log, output or result, such as build-output.txt
+// or results.json. CHANGELOG.md, login.ts, results.rs and the source folders
+// src/log/ and src/output/ are project files.
+const OUTPUT = /\.(out|diff|patch)$|^(\.\/)?(logs?|output|results?)\/|(^|\/)([^/]*[-_.])?(logs?|outputs?|results?)(\.(txt|json|log|out))?$/i;
+
+// Whether a file is output, by its path below the workspace or working folder.
+function output(file, facts) {
+  const root = [facts.workspace, facts.workdir]
+    .filter(Boolean)
+    .map((folder) => folder.replace(/\/$/, "") + "/")
+    .find((folder) => file.startsWith(folder));
+  return OUTPUT.test(root ? file.slice(root.length) : file);
+}
 
 // Whether a redirect writes a file: > or >> to a path, not a descriptor
 // (2>&1, >&2, >&-).
@@ -66,7 +76,9 @@ const writes = (redirect) => redirect.op.includes(">")
 // The files an in-place editor (sed -i, perl -pi) names, or null when the
 // words are not such an editor.
 function edited(argv) {
-  const inPlace = (arg) => /^-[a-zA-Z]*i/.test(arg) || arg.startsWith("--in-place");
+  // perl's module and include flags (-MList::Util, -Ilib) are not -i.
+  const switches = argv[0] === "perl" ? /^-[pnaliw0]*i/ : /^-[a-zA-Z]*i/;
+  const inPlace = (arg) => switches.test(arg) || arg.startsWith("--in-place");
   if (!["sed", "gsed", "perl"].includes(argv[0]) || !argv.some(inPlace)) return null;
   const files = [];
   let script = argv.includes("-e");
@@ -100,29 +112,103 @@ function written(command, facts) {
   for (const redirect of command.redirects) {
     if (writes(redirect)) files.push(redirect.target);
   }
-  return files.filter((file) => !OUTPUT.test(file) && projectFile(file, facts));
+  return files.filter((file) => !output(file, facts) && projectFile(file, facts));
 }
 
-// An in-place editor whose files code cannot name, which go to the judge: one
-// given no file or a placeholder or substitution (xargs sed -i ..., sed -i
-// ... $(git ls-files)), or run by find -exec or fd -x.
-function blind(command) {
-  const argv = unwrap(command.argv);
-  const files = edited(argv);
-  if (files && (files.length === 0 || files.some(unresolved))) return true;
-  const runs = ["-exec", "-execdir", "-ok", "-okdir", "-x", "--exec", "-X", "--exec-batch"];
-  if (!["find", "fd", "fdfind"].includes(argv[0])) return false;
-  return argv.some((arg, at) => runs.includes(arg) && edited(unwrap(argv.slice(at + 1))) !== null);
+// Whether a sed script holds w, W, e or r as a command, or w or e as a flag
+// of s. Regexes, replacements and the text of a, i and c are skipped.
+function sedActs(script) {
+  const chars = [...script];
+  const after = (from, delimiter) => {
+    let at = from;
+    while (at < chars.length) {
+      if (chars[at] === "\\") at += 2;
+      else if (chars[at] === delimiter) return at + 1;
+      else at += 1;
+    }
+    return chars.length;
+  };
+  const until = (from, stops) => {
+    const found = chars.slice(from).findIndex((char) => stops.includes(char));
+    return found < 0 ? chars.length : from + found;
+  };
+  let at = 0;
+  while (at < chars.length) {
+    const command = chars[at];
+    at += 1;
+    if (command === "/") {
+      at = after(at, "/");
+    } else if (command === "\\" && at < chars.length) {
+      at = after(at + 1, chars[at]);
+    } else if ((command === "s" || command === "y") && at < chars.length) {
+      const delimiter = chars[at];
+      at = after(after(at + 1, delimiter), delimiter);
+      while (command === "s" && at < chars.length && !" \t\n;}".includes(chars[at])) {
+        if ("we".includes(chars[at])) return true;
+        at += 1;
+      }
+    } else if ("aic".includes(command)) {
+      at = until(at, "\n");
+    } else if (":btT".includes(command)) {
+      at = until(at, ";\n");
+    } else if ("wWer".includes(command)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// A sed that writes or runs by its script (w, W, e, r), or reads one from a
+// file, or an awk whose program writes, pipes or runs (print > file, | cmd,
+// system()), or loads a program file.
+function scripted(argv) {
+  const args = argv.slice(1);
+  if (["awk", "gawk", "mawk"].includes(argv[0])) {
+    return args.some((arg) => /^-[fiEl]/.test(arg) || /^--(file|include|exec|load|in-place)/.test(arg) || /[>|]|system\(/.test(arg));
+  }
+  if (!["sed", "gsed"].includes(argv[0])) return false;
+  if (args.some((arg) => /^-[a-zA-Z]*f/.test(arg) || arg.startsWith("--file"))) return true;
+  const scripts = [];
+  let first = null;
+  let expressions = false;
+  for (let at = 0; at < args.length; at += 1) {
+    const arg = args[at];
+    if (arg === "-e" || arg === "--expression") {
+      expressions = true;
+      if (at + 1 < args.length) scripts.push(args[at + 1]);
+      at += 1;
+    } else if (arg.startsWith("--expression=")) {
+      expressions = true;
+      scripts.push(arg.slice("--expression=".length));
+    } else if (arg === "-l" || arg === "--line-length") {
+      at += 1;
+    } else if (arg.startsWith("-") && !arg.startsWith("--") && arg.includes("e")) {
+      expressions = true;
+      const rest = arg.slice(arg.indexOf("e") + 1);
+      if (rest === "") {
+        if (at + 1 < args.length) scripts.push(args[at + 1]);
+        at += 1;
+      } else {
+        scripts.push(rest);
+      }
+    } else if (!arg.startsWith("-") && first === null) {
+      first = arg;
+    }
+  }
+  if (!expressions && first !== null) scripts.push(first);
+  return scripts.some(sedActs);
 }
 
 // An interpreter running code given inline (python -c, node -e, a heredoc
 // into python), which code cannot read: those go to the judge. Runners that
-// start one (uv run, poetry run, npx) count as the interpreter they start.
+// start one (uv run, poetry run, npx) count as the interpreter they start. An
+// interpreter that reads a pipe and names no script file runs the piped text
+// (curl ... | bash, printf ... | sh).
 const INTERPRETERS = /^(python[0-9.]*|node|bun|deno|ruby|perl|php|lua|luajit|tsx|ts-node|bash|sh|zsh|osascript)$/;
 const RUNNERS = ["uv", "poetry", "pipenv", "pdm", "npx", "bunx", "pnpm", "yarn", "npm"];
 
-function inline(command) {
-  let argv = unwrap(command.argv);
+function inlineWords(words, heredoc, piped) {
+  let argv = words;
   if (RUNNERS.includes(argv[0])) {
     const at = argv.findIndex((arg, index) => index > 0 && INTERPRETERS.test(base(arg)));
     if (at < 0) return false;
@@ -130,11 +216,34 @@ function inline(command) {
   }
   const name = argv[0] || "";
   if (!INTERPRETERS.test(name)) return false;
-  const inlineFlags = ["-c", "-e", "--eval", "-p", "--print", "-"];
-  return command.heredoc
+  const args = argv.slice(1);
+  const inlineFlags = ["-c", "-e", "--eval", "-p", "--print", "-", "-s"];
+  return heredoc
     || (name === "deno" && argv[1] === "eval")
-    || (name === "php" && argv.includes("-r"))
-    || argv.slice(1).some((arg) => inlineFlags.includes(arg) || /^-[a-zA-Z]*[ce]$/.test(arg));
+    || (name === "php" && args.includes("-r"))
+    || args.some((arg) => inlineFlags.includes(arg) || /^-[a-zA-Z]*[ce]$/.test(arg))
+    || (piped && !args.some((arg) => !arg.startsWith("-")));
+}
+
+const inline = (command) => inlineWords(unwrap(command.argv), command.heredoc, command.piped);
+
+// Commands whose files or code this guard cannot read, which go to the judge:
+// an in-place editor given no file or a placeholder or substitution (xargs
+// sed -i ..., sed -i ... $(git ls-files)); a sed or awk script that writes or
+// runs; and find -exec or fd -x running an in-place editor or inline code
+// (sh -c '...', python3 -c '...').
+function blind(command) {
+  const argv = unwrap(command.argv);
+  const files = edited(argv);
+  if (files && (files.length === 0 || files.some(unresolved))) return true;
+  if (scripted(argv)) return true;
+  const runs = ["-exec", "-execdir", "-ok", "-okdir", "-x", "--exec", "-X", "--exec-batch"];
+  if (!["find", "fd", "fdfind"].includes(argv[0])) return false;
+  return argv.some((arg, at) => {
+    if (!runs.includes(arg)) return false;
+    const words = unwrap(argv.slice(at + 1));
+    return edited(words) !== null || scripted(words) || inlineWords(words, false, false);
+  });
 }
 
 export default {

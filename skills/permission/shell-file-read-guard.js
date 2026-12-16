@@ -91,7 +91,9 @@ const toFile = (command) => command.redirects.some((redirect) => /^(1|&)?>/.test
 
 // An interpreter running code given inline (python -c, node -e, a heredoc
 // into python), which code cannot read: those go to the judge. Runners that
-// start one (uv run, poetry run, npx) count as the interpreter they start.
+// start one (uv run, poetry run, npx) count as the interpreter they start. An
+// interpreter that reads a pipe and names no script file runs the piped text
+// (curl ... | bash, printf ... | sh).
 const INTERPRETERS = /^(python[0-9.]*|node|bun|deno|ruby|perl|php|lua|luajit|tsx|ts-node|bash|sh|zsh|osascript)$/;
 const RUNNERS = ["uv", "poetry", "pipenv", "pdm", "npx", "bunx", "pnpm", "yarn", "npm"];
 
@@ -104,11 +106,13 @@ function inline(command) {
   }
   const name = argv[0] || "";
   if (!INTERPRETERS.test(name)) return false;
-  const inlineFlags = ["-c", "-e", "--eval", "-p", "--print", "-"];
+  const args = argv.slice(1);
+  const inlineFlags = ["-c", "-e", "--eval", "-p", "--print", "-", "-s"];
   return command.heredoc
     || (name === "deno" && argv[1] === "eval")
-    || (name === "php" && argv.includes("-r"))
-    || argv.slice(1).some((arg) => inlineFlags.includes(arg) || /^-[a-zA-Z]*[ce]$/.test(arg));
+    || (name === "php" && args.includes("-r"))
+    || args.some((arg) => inlineFlags.includes(arg) || /^-[a-zA-Z]*[ce]$/.test(arg))
+    || (command.piped && !args.some((arg) => !arg.startsWith("-")));
 }
 
 const CONSUMERS = ["wc", "jq", "md5", "md5sum", "shasum", "sha256sum", "base64", "xxd", "python", "python3", "node", "grep", "rg"];

@@ -53,10 +53,20 @@ function projectFile(path, facts) {
 }
 
 // Output that is a log or a result, not a project file: a .out, .diff or
-// .patch file, a file under a logs, output or results folder, or a file whose
-// own name ends in log, output or result, such as build-output.txt or
-// results.json. CHANGELOG.md, login.ts and results.rs are project files.
-const OUTPUT = /\.(out|diff|patch)$|(^|\/)(logs?|output|results?)\/|(^|\/)([^/]*[-_.])?(logs?|outputs?|results?)(\.(txt|json|log|out))?$/i;
+// .patch file, a file under a top-level logs, output or results folder, or a
+// file whose own name ends in log, output or result, such as build-output.txt
+// or results.json. CHANGELOG.md, login.ts, results.rs and the source folders
+// src/log/ and src/output/ are project files.
+const OUTPUT = /\.(out|diff|patch)$|^(\.\/)?(logs?|output|results?)\/|(^|\/)([^/]*[-_.])?(logs?|outputs?|results?)(\.(txt|json|log|out))?$/i;
+
+// Whether a file is output, by its path below the workspace or working folder.
+function output(file, facts) {
+  const root = [facts.workspace, facts.workdir]
+    .filter(Boolean)
+    .map((folder) => folder.replace(/\/$/, "") + "/")
+    .find((folder) => file.startsWith(folder));
+  return OUTPUT.test(root ? file.slice(root.length) : file);
+}
 
 // Whether a redirect writes a file: > or >> to a path, not a descriptor
 // (2>&1, >&2, >&-).
@@ -69,7 +79,9 @@ function written(command, facts) {
   const argv = unwrap(command.argv);
   const name = argv[0] || "";
   const files = [];
-  const inPlace = (arg) => /^-[a-zA-Z]*i/.test(arg) || arg.startsWith("--in-place");
+  // perl's module and include flags (-MList::Util, -Ilib) are not -i.
+  const switches = name === "perl" ? /^-[pnaliw0]*i/ : /^-[a-zA-Z]*i/;
+  const inPlace = (arg) => switches.test(arg) || arg.startsWith("--in-place");
   if ((name === "sed" || name === "gsed" || name === "perl") && argv.some(inPlace)) {
     let script = argv.includes("-e");
     for (let at = 1; at < argv.length; at += 1) {
@@ -91,7 +103,7 @@ function written(command, facts) {
   for (const redirect of command.redirects) {
     if (writes(redirect)) files.push(redirect.target);
   }
-  return files.filter((file) => !OUTPUT.test(file) && projectFile(file, facts));
+  return files.filter((file) => !output(file, facts) && projectFile(file, facts));
 }
 
 export default {

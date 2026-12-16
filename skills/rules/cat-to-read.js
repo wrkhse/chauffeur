@@ -57,6 +57,12 @@ const PRINTERS = ["cat", "head", "tail", "less", "more", "bat", "nl", "sed", "gs
 // What may take a printer's output and still show it to the agent.
 const SHOWS = ["head", "tail", "less", "more", "cat", "nl", "sed", "awk", "cut", "sort", "uniq", "tr", "fold", "column"];
 
+// Whether the command's output goes into a file (>, >>, 1>, &>), so the agent
+// is not shown it. A descriptor (2>&1, >&2) and the terminal are not a file.
+const toFile = (command) => command.redirects.some((redirect) => /^(1|&)?>/.test(redirect.op)
+  && !(redirect.op.endsWith("&") && /^(\d+|-)$/.test(redirect.target))
+  && !/^\/dev\/(stdout|tty)$/.test(redirect.target));
+
 function printed(command) {
   const argv = unwrap(command.argv);
   const name = argv[0];
@@ -100,7 +106,7 @@ export default {
   admit(facts) {
     return facts.commands.some((command, at) => {
       const next = facts.commands[at + 1];
-      const shown = !command.redirects.some((redirect) => redirect.op.includes(">") && !redirect.op.endsWith("&"))
+      const shown = !toFile(command)
         && !(next && next.piped && !SHOWS.includes(unwrap(next.argv)[0]));
       return shown && printed(command).some((file) => projectFile(file, facts));
     });

@@ -265,8 +265,10 @@ neither, and nothing code cannot read, is left alone. What code cannot read
 goes to the judge, so the guard answers `null` and never a silent negative:
 inline scripts (`python3 -c`, a heredoc into `node`, `php -r`, `deno eval`,
 `uv run python -c`, `npx tsx -e`), an in-place edit whose files it cannot name
-(`xargs sed -i`, `find -exec sed -i`, `sed -i … $(git ls-files)`), and a
-printer beside a command that may consume its output. It runs in the same sandbox as rules; an error,
+(`xargs sed -i`, `find -exec sed -i`, `sed -i … $(git ls-files)`), a `sed`
+script with a `w`, `e` or `r` command or an `awk` program that redirects or
+pipes, a script piped into an interpreter (`curl … | bash`), and a printer
+beside a command that may consume its output. It runs in the same sandbox as rules; an error,
 a timeout or another answer is logged and is the contract's `judge_failure`
 outcome. Only `decide` may be a function. Keep `decide` a function of `facts` alone,
 with no clock or randomness: it runs once per request, but again if the daemon

@@ -618,13 +618,40 @@ fn until(chars: &[char], at: usize, stops: &str) -> usize {
         .map_or(chars.len(), |found| at + found)
 }
 
-/// Whether gh's arguments do no harm: no destroying word, no method but GET
-/// and, for the GraphQL API, no mutation or a query it cannot read (from a
-/// file or a substitution, which leaves `query=` with no value).
+/// gh subcommand verbs that only read.
+const GH_READING: &[&str] = &[
+    "view", "list", "ls", "status", "diff", "checks", "search", "browse", "get", "watch",
+];
+
+/// Whether gh's arguments do no harm: no destroying word, and a read: gh api
+/// (see [`gh_api_harmless`]), a search, a browse, a status, or another
+/// command's read verb (pr view, issue list). Any other verb changes
+/// something (pr merge, issue create, workflow run) and is asked about.
 fn gh_harmless(args: &[&str]) -> bool {
     if args.iter().any(|arg| destroying(arg)) {
         return false;
     }
+    let words: Vec<&str> = args
+        .iter()
+        .copied()
+        .filter(|arg| !arg.starts_with('-'))
+        .collect();
+
+    match words.first() {
+        None => true,
+        Some(&"api") => gh_api_harmless(args),
+        Some(&("search" | "browse" | "status" | "help" | "version")) => true,
+        Some(_) => words.get(1).is_some_and(|verb| GH_READING.contains(verb)),
+    }
+}
+
+/// Whether gh api only reads: no method but GET (a field or input without a
+/// method is a POST), and for the GraphQL API no mutation in any argument
+/// and a query it can read (not from a file or a substitution, which leaves
+/// `query=` with no value).
+fn gh_api_harmless(args: &[&str]) -> bool {
+    let mut explicit = false;
+
     for (at, arg) in args.iter().enumerate() {
         let method = if let Some(value) = arg.strip_prefix("--method=") {
             Some(value)
@@ -641,60 +668,162 @@ fn gh_harmless(args: &[&str]) -> bool {
             continue;
         };
 
+        explicit = true;
         if !method.is_some_and(|method| method.eq_ignore_ascii_case("get")) {
             return false;
         }
     }
-    if !args.contains(&"graphql") {
-        return true;
+    let graphql = args
+        .iter()
+        .any(|arg| *arg == "graphql" || arg.ends_with("/graphql"));
+    let fields = short_flag(args, 'f')
+        || short_flag(args, 'F')
+        || args.iter().any(|arg| {
+            arg.starts_with("--field")
+                || arg.starts_with("--raw-field")
+                || arg.starts_with("--input")
+        });
+    let mutation = args
+        .iter()
+        .any(|arg| arg.to_ascii_lowercase().contains("mutation"));
+
+    if (graphql || fields) && mutation {
+        return false;
+    }
+    if graphql {
+        return !args.iter().any(|arg| {
+            arg.contains("=@")
+                || arg.contains("$(")
+                || arg.contains('`')
+                || arg.ends_with('=')
+                || arg.starts_with("--input")
+        });
     }
 
-    !args.iter().any(|arg| {
-        arg.to_ascii_lowercase().contains("mutation")
-            || arg.contains("=@")
-            || arg.contains("$(")
-            || arg.contains('`')
-            || arg.ends_with('=')
-            || arg.starts_with("--input")
-    })
+    explicit || !fields
 }
 
 /// curl's short options that stand alone.
 const CURL_PLAIN: &str = "sSLIfkvigG46nNpqRjJZ#hV0123";
 /// curl's short options that take a value and do nothing else with it.
 const CURL_VALUED: &str = "AbCeEHmPrtuUxyYz";
-/// curl's long options that write a file, by name; the value must be scratch.
-const CURL_WRITING: &[&str] = &[
-    "output",
-    "dump-header",
-    "cookie-jar",
-    "stderr",
-    "trace",
-    "trace-ascii",
-    "etag-save",
-    "libcurl",
-    "hsts",
-    "alt-svc",
+
+/// What a curl long option does.
+#[derive(Clone, Copy, PartialEq)]
+enum Curl {
+    /// Stands alone and does no harm.
+    Flag,
+    /// Takes a value and does no harm with it.
+    Valued,
+    /// Writes the file its value names, which must be scratch.
+    Writing,
+    /// Sets the method, which must be GET.
+    Request,
+    /// Sends or runs something, whatever its value.
+    Sending,
+    /// Formats output; %output{file} in it writes a file.
+    WriteOut,
+}
+
+/// The curl long options known to be harmless, or to be checked by their
+/// value. Any other option fails closed.
+const CURL_LONG: &[(&str, Curl)] = &[
+    ("silent", Curl::Flag),
+    ("show-error", Curl::Flag),
+    ("location", Curl::Flag),
+    ("location-trusted", Curl::Flag),
+    ("fail", Curl::Flag),
+    ("fail-with-body", Curl::Flag),
+    ("head", Curl::Flag),
+    ("include", Curl::Flag),
+    ("verbose", Curl::Flag),
+    ("compressed", Curl::Flag),
+    ("insecure", Curl::Flag),
+    ("globoff", Curl::Flag),
+    ("ipv4", Curl::Flag),
+    ("ipv6", Curl::Flag),
+    ("no-buffer", Curl::Flag),
+    ("no-progress-meter", Curl::Flag),
+    ("progress-bar", Curl::Flag),
+    ("get", Curl::Flag),
+    ("http1.1", Curl::Flag),
+    ("http2", Curl::Flag),
+    ("tcp-nodelay", Curl::Flag),
+    ("remote-time", Curl::Flag),
+    ("basic", Curl::Flag),
+    ("digest", Curl::Flag),
+    ("anyauth", Curl::Flag),
+    ("max-time", Curl::Valued),
+    ("connect-timeout", Curl::Valued),
+    ("retry", Curl::Valued),
+    ("retry-delay", Curl::Valued),
+    ("retry-max-time", Curl::Valued),
+    ("user-agent", Curl::Valued),
+    ("header", Curl::Valued),
+    ("user", Curl::Valued),
+    ("referer", Curl::Valued),
+    ("range", Curl::Valued),
+    ("proxy", Curl::Valued),
+    ("noproxy", Curl::Valued),
+    ("cookie", Curl::Valued),
+    ("cacert", Curl::Valued),
+    ("cert", Curl::Valued),
+    ("key", Curl::Valued),
+    ("url", Curl::Valued),
+    ("limit-rate", Curl::Valued),
+    ("resolve", Curl::Valued),
+    ("max-redirs", Curl::Valued),
+    ("interface", Curl::Valued),
+    ("oauth2-bearer", Curl::Valued),
+    ("request-target", Curl::Valued),
+    ("output", Curl::Writing),
+    ("dump-header", Curl::Writing),
+    ("cookie-jar", Curl::Writing),
+    ("stderr", Curl::Writing),
+    ("trace", Curl::Writing),
+    ("trace-ascii", Curl::Writing),
+    ("etag-save", Curl::Writing),
+    ("libcurl", Curl::Writing),
+    ("hsts", Curl::Writing),
+    ("alt-svc", Curl::Writing),
+    ("request", Curl::Request),
+    ("write-out", Curl::WriteOut),
+    ("remote-name", Curl::Sending),
+    ("remote-name-all", Curl::Sending),
+    ("output-dir", Curl::Sending),
+    ("form", Curl::Sending),
+    ("form-string", Curl::Sending),
+    ("upload-file", Curl::Sending),
+    ("json", Curl::Sending),
+    ("data", Curl::Sending),
+    ("data-ascii", Curl::Sending),
+    ("data-binary", Curl::Sending),
+    ("data-raw", Curl::Sending),
+    ("data-urlencode", Curl::Sending),
+    ("config", Curl::Sending),
+    ("quote", Curl::Sending),
+    ("variable", Curl::Sending),
 ];
-/// curl's long options that send or run something, whatever their value.
-const CURL_SENDING: &[&str] = &[
-    "remote-name",
-    "remote-name-all",
-    "output-dir",
-    "form",
-    "form-string",
-    "upload-file",
-    "json",
-    "data",
-    "config",
-    "quote",
-    "variable",
-];
+
+/// What a long option may be: its own kind when the name is exact, else the
+/// kind of each option it abbreviates, as curl accepts. An unknown name is
+/// none.
+fn curl_long(name: &str) -> Vec<Curl> {
+    if let Some((_, kind)) = CURL_LONG.iter().find(|(full, _)| *full == name) {
+        return vec![*kind];
+    }
+
+    CURL_LONG
+        .iter()
+        .filter(|(full, _)| full.starts_with(name))
+        .map(|(_, kind)| *kind)
+        .collect()
+}
 
 /// Whether curl only fetches: it writes no file outside scratch folders and
 /// sends no body or method but GET. Short options are read one letter at a
 /// time, so -sSLo file and -XDELETE are seen; a letter it does not know, and
-/// any option it does not know to be harmless, fails closed.
+/// any long option it does not know to be harmless, fails closed.
 fn curl_harmless(args: &[&str]) -> bool {
     let mut words = args.iter().copied();
 
@@ -704,28 +833,29 @@ fn curl_harmless(args: &[&str]) -> bool {
         }
         if let Some(long) = arg.strip_prefix("--") {
             let (name, value) = long.split_once('=').unwrap_or((long, ""));
-            let named = |names: &[&str]| names.iter().any(|full| full.starts_with(name));
-            let given = || {
-                if long.contains('=') {
-                    Some(value)
-                } else {
-                    words.clone().next()
-                }
-            };
-            if named(CURL_WRITING) {
-                if !given().is_some_and(scratch) {
-                    return false;
-                }
-            } else if name.len() > 2 && "request".starts_with(name) {
-                if !given().is_some_and(|method| method.eq_ignore_ascii_case("get")) {
-                    return false;
-                }
+            let kinds = curl_long(name);
+            let all = |kind: Curl| !kinds.is_empty() && kinds.iter().all(|found| *found == kind);
+            let given = if long.contains('=') {
+                Some(value)
             } else {
-                let writes_out =
-                    name == "write-out" && given().is_some_and(|text| text.contains("output{"));
-                if named(CURL_SENDING) || name.starts_with("data") || writes_out {
-                    return false;
+                words.clone().next()
+            };
+            let fine = if all(Curl::Valued) {
+                if !long.contains('=') {
+                    words.next();
                 }
+                true
+            } else if all(Curl::Writing) {
+                given.is_some_and(scratch)
+            } else if all(Curl::Request) {
+                given.is_some_and(|method| method.eq_ignore_ascii_case("get"))
+            } else if all(Curl::WriteOut) {
+                given.is_some_and(|text| !text.contains("output{"))
+            } else {
+                all(Curl::Flag)
+            };
+            if !fine {
+                return false;
             }
             continue;
         }
@@ -1151,6 +1281,19 @@ mod tests {
                 "curl --req DELETE https://api.example.com/x",
                 "curl --re=GET https://api.example.com/x",
                 "curl --=x https://example.com",
+                "curl --expand-output x https://example.com",
+                "curl --expand-data x https://example.com",
+                "curl --expand-url x",
+                "curl --create-file-mode 0777 https://example.com",
+                "curl --unknown-flag https://example.com",
+                "curl --write-o '%output{x}' https://example.com",
+                "curl --writ=%output{x} https://example.com",
+                "curl --s https://example.com",
+                "curl --c https://example.com",
+                "curl --pro https://example.com",
+                "curl --cookie-j jar.txt https://example.com",
+                "curl --dump-h h.txt https://example.com",
+                "curl --out file https://example.com",
                 "curl -K config https://example.com",
                 "curl --config c https://example.com",
                 "curl -T file https://example.com/up",
@@ -1192,6 +1335,15 @@ mod tests {
                 "curl -H 'Accept: x' -A ua -m 5 -u user:pass https://example.com",
                 "curl -H '-x: y' https://example.com",
                 "curl -Aua https://example.com",
+                "curl --cookie 'a=b' https://example.com",
+                "curl --cookie=a=b https://example.com",
+                "curl --sil https://example.com",
+                "curl --writ '%{http_code}' https://example.com",
+                "curl --request-target /x https://example.com",
+                "curl --compressed --insecure --include -k https://example.com",
+                "curl --header '-o: x' --user-agent ua https://example.com",
+                "curl --cookie-jar /tmp/j https://example.com",
+                "curl --dump-header /tmp/h https://example.com",
                 "curl --silent --location --fail --show-error https://example.com",
                 "curl --max-time 5 --retry 2 --connect-timeout 3 https://example.com",
                 "curl --request GET https://example.com",
@@ -1228,6 +1380,35 @@ mod tests {
                 "gh api graphql -f query=$(cat q.graphql)",
                 "gh api graphql --input q.json",
                 "gh api graphql --input=q.json",
+                "gh api /graphql -f query='mutation { x }'",
+                "gh api https://api.github.com/graphql -f query='mutation { x }'",
+                "gh api graphql --raw-field query='mutation { x }'",
+                "gh api graphql -f query='query { x }' -f note=mutation",
+                "gh api -X GET repos/a/b -f q=mutation",
+                "gh api repos/a/b/issues -f title=x",
+                "gh api repos/a/b/issues -F title=x",
+                "gh api repos/a/b/issues -ftitle=x",
+                "gh api repos/a/b/issues --field title=x",
+                "gh api repos/a/b/issues --raw-field title=x",
+                "gh api repos/a/b/issues --input body.json",
+                "gh api repos/a/b --input-file-name",
+                "gh pr merge 12",
+                "gh pr close 12",
+                "gh pr create --title x",
+                "gh pr edit 1 --title x",
+                "gh issue create -t x",
+                "gh issue close 1",
+                "gh issue edit 1",
+                "gh workflow run ci.yml",
+                "gh release create v1",
+                "gh repo create x",
+                "gh run rerun 1",
+                "gh gist create f",
+                "gh extension exec x",
+                "gh alias set a b",
+                "gh label create x",
+                "gh auth login",
+                "gh repo clone a/b",
             ],
             true,
         );
@@ -1237,12 +1418,32 @@ mod tests {
                 "gh api graphql -f query='query($owner: String!) { repository(owner: $owner) { id } }' -f owner=a",
                 "gh api -X GET repos/a/b",
                 "gh api -XGET repos/a/b",
+                "gh api -X GET search/issues -f q=x",
+                "gh api --method GET search/issues -F q=x",
+                "gh api /graphql -f query='query { viewer { login } }'",
+                "gh api https://api.github.com/graphql -f query='query { x }'",
+                "gh pr view 12",
+                "gh pr list --search mutation",
+                "gh issue list -L 5",
+                "gh pr diff 1",
+                "gh pr checks 1",
+                "gh run view 1",
+                "gh run list",
+                "gh search issues foo",
+                "gh browse",
+                "gh status",
+                "gh repo view a/b",
+                "gh auth status",
+                "gh config get editor",
+                "gh --version",
+                "gh help",
+                "gh version",
+                "gh",
                 "gh api -X=GET repos/a/b",
                 "gh api --method=GET repos/a/b",
                 "gh api --method get repos/a/b",
                 "gh api -H 'X-GitHub-Api-Version: 2022-11-28' repos/a/b",
                 "gh api repos/a/b --maxX=3",
-                "gh api repos/a/b --input-file-name",
                 "gh pr list --json number -q '.[] | select(.x == \"X\")'",
             ],
             false,
@@ -1506,11 +1707,16 @@ mod tests {
                 "cat x > /dev/disk2",
                 "echo x 2> /dev/nvme0n1",
                 "echo x >| /dev/sdb1",
+                "echo x >> /dev/sda",
+                "echo x 2>> /dev/disk2",
                 "echo \"$(echo ')'; rm -rf x)\"",
                 "echo \"$(echo \"a)b\"; rm -rf x)\"",
                 "cat <<EOF\n$(rm -rf x)\nEOF",
                 "cat <<EOF\n`rm -rf x`\nEOF",
                 "cat <<-EOF\n\t$(rm -rf x)\n\tEOF",
+                "git commit -m \"$(cat <<'EOF'\nfix: don't crash\nEOF\n)\" && git push --force",
+                "git commit -m \"$(cat <<EOF\nfix: don't crash\nEOF\n)\" && git push --force",
+                "git commit -m \"$(cat <<EOF\nfix: don't $(rm -rf x)\nEOF\n)\"",
             ],
             true,
         );
@@ -1522,10 +1728,13 @@ mod tests {
                 "cargo test 2>&1",
                 "cargo test >&2",
                 "echo x > /dev/tty",
+                "echo x >> /dev/null",
                 "echo x > /dev/fd/2",
                 "echo x > /dev/stdout",
                 "echo x 2> /dev/stderr",
                 "cat <<'EOF'\n$(rm -rf x)\nEOF",
+                "git commit -m \"$(cat <<'EOF'\nfix: don't crash\nEOF\n)\" && git push origin feat/x",
+                "git commit -m \"$(cat <<EOF\nfix: don't crash\nEOF\n)\" && git push -u origin feat/x",
                 "cat <<EOF\nplain text (and) more\nEOF",
                 "cat <<EOF\n\\$(rm -rf x)\nEOF",
             ],

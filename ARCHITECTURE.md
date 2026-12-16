@@ -122,9 +122,12 @@ closed, so scripts, interpreters, sudo and unknown programs are asked about). A
 program named by a relative path (`./test`) is a script. Running project code
 (`make` with a target, `cargo run`, `go run`, `npm run`) is asked about, as is a
 reader given a flag that writes or runs (`sort -o`, `fd -x`, `sed -i`, `yq -i`),
-a `curl` or `gh` call that writes a file or changes remote state, whatever
-its option spelling (`-XDELETE`, `-sSLo file`, a GraphQL mutation), and a
-redirect into a disk device.
+a `curl` call that writes a file or changes remote state, whatever its option
+spelling (`-XDELETE`, `-sSLo file`; a long option it does not know is asked
+about), a `gh` call that is not a read (only the view, list, status, diff,
+checks, search and browse verbs and a GET `gh api` are; a field or input
+without a method is a POST, and a GraphQL call holding `mutation` is asked
+about), and a redirect or append into a disk device.
 A confident yes denies the call
 and adds its command to `$CHAUFFEUR_STATE_DIR/learned-backstop.json` immediately.
 A match denies before any capability or model call, whatever a contract would
@@ -504,10 +507,14 @@ commands and answers positive (deny), negative (abstain) or null (ask Jev):
   code cannot read;
 - null: anything code cannot read. That is an inline script (`python -c`, a
   heredoc into an interpreter, `deno eval`, `php -r`, `lua -e`, `tsx -e`, also
-  through `uv run`, `poetry run` or `npx`); an in-place edit whose files code
-  cannot name (`find src | xargs sed -i …`, `find . -exec sed -i …`,
-  `sed -i … $(git ls-files)`); and a printer beside a command that may consume
-  its output.
+  through `uv run`, `poetry run` or `npx`, or run by `find -exec` or
+  `fd -x`); a script piped into an interpreter that names no script file
+  (`curl … | bash`); an in-place edit whose files code cannot name
+  (`find src | xargs sed -i …`, `find . -exec sed -i …`,
+  `sed -i … $(git ls-files)`); a `sed` script with a `w`, `e` or `r` command
+  or an `awk` program that redirects or pipes, which write without `-i`; and a
+  printer beside a command that may consume its output. Only a top-level
+  `logs/`, `output/` or `results/` folder is output; `src/log/` is source.
 
 A shape Jev would have been asked about is never a silent negative: when code
 cannot be sure, it answers null. Jev's question names its yes cases first and

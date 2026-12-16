@@ -51,10 +51,10 @@ impl Redirect {
     }
 
     /// Whether it replaces a file's content: it writes one and does not
-    /// append.
+    /// append. Appending to a device (/dev/sda) destroys as much, so it counts.
     #[must_use]
     pub fn overwrites(&self) -> bool {
-        self.writes_file() && !self.op.ends_with(">>")
+        self.writes_file() && (!self.op.ends_with(">>") || self.target.starts_with("/dev/"))
     }
 }
 
@@ -300,25 +300,8 @@ fn tokens(line: &str) -> (Vec<Token>, Vec<String>) {
                 // Heredoc bodies start on the next line: skip them. A body whose
                 // delimiter is unquoted still runs its substitutions.
                 for heredoc in std::mem::take(&mut heredocs) {
-                    let mut body = Vec::new();
-                    while i < chars.len() {
-                        let end = chars[i..]
-                            .iter()
-                            .position(|&c| c == '\n')
-                            .map_or(chars.len(), |at| i + at);
-                        let text: String = chars[i..end].iter().collect();
-                        i = (end + 1).min(chars.len().max(end + 1));
-                        let text = if heredoc.strip_tabs {
-                            text.trim_start_matches('\t').to_string()
-                        } else {
-                            text
-                        };
-                        if text == heredoc.delimiter {
-                            break;
-                        }
-                        body.extend(text.chars());
-                        body.push('\n');
-                    }
+                    let (next, body) = skip_heredoc(&chars, i, &heredoc);
+                    i = next;
                     if !heredoc.quoted {
                         substitutions(&body, &mut nested);
                     }
@@ -394,23 +377,8 @@ fn tokens(line: &str) -> (Vec<Token>, Vec<String>) {
                     }
                 }
                 if (op.ends_with("<<") || op.ends_with("<<-")) && !op.ends_with("<<<") {
-                    // The delimiter, quoted or not, ends the body.
-                    while chars.get(i) == Some(&' ') {
-                        i += 1;
-                    }
-                    let mut delimiter = String::new();
-                    let mut quoted = false;
-                    while let Some(&next) = chars.get(i) {
-                        if next.is_whitespace() || ";|&<>()".contains(next) {
-                            break;
-                        }
-                        if matches!(next, '\'' | '"' | '\\') {
-                            quoted = true;
-                        } else {
-                            delimiter.push(next);
-                        }
-                        i += 1;
-                    }
+                    let (delimiter, quoted, next) = heredoc_delimiter(&chars, i);
+                    i = next;
                     heredocs.push(Heredoc {
                         delimiter: delimiter.clone(),
                         strip_tabs: op.ends_with('-'),
@@ -435,12 +403,65 @@ fn tokens(line: &str) -> (Vec<Token>, Vec<String>) {
 }
 
 /// A heredoc whose body starts on the next line.
+#[derive(Clone)]
 struct Heredoc {
     delimiter: String,
     strip_tabs: bool,
     /// Whether the delimiter was quoted or escaped, which leaves the body
     /// unexpanded.
     quoted: bool,
+}
+
+/// The delimiter that ends a heredoc, read from `at` after its << or <<-,
+/// whether it was quoted or escaped, and where it ends. Spaces before it are
+/// skipped.
+fn heredoc_delimiter(chars: &[char], mut at: usize) -> (String, bool, usize) {
+    while chars.get(at) == Some(&' ') {
+        at += 1;
+    }
+    let mut delimiter = String::new();
+    let mut quoted = false;
+
+    while let Some(&next) = chars.get(at) {
+        if next.is_whitespace() || ";|&<>()".contains(next) {
+            break;
+        }
+        if matches!(next, '\'' | '"' | '\\') {
+            quoted = true;
+        } else {
+            delimiter.push(next);
+        }
+        at += 1;
+    }
+
+    (delimiter, quoted, at)
+}
+
+/// Where a heredoc's body, starting at `at`, ends: the index after its
+/// terminator line, or past the end when there is none, and the body's text.
+fn skip_heredoc(chars: &[char], mut at: usize, heredoc: &Heredoc) -> (usize, Vec<char>) {
+    let mut body = Vec::new();
+
+    while at < chars.len() {
+        let end = chars[at..]
+            .iter()
+            .position(|&c| c == '\n')
+            .map_or(chars.len(), |found| at + found);
+        let text: String = chars[at..end].iter().collect();
+        at = end + 1;
+        let text = if heredoc.strip_tabs {
+            text.trim_start_matches('\t')
+        } else {
+            &text
+        };
+        if text == heredoc.delimiter {
+            break;
+        }
+        body.extend(text.chars());
+        body.push('\n');
+    }
+
+    (at, body)
 }
 
 /// The text of each command substitution in an expanded body, such as an
@@ -478,6 +499,8 @@ fn substitution_end(chars: &[char], at: usize) -> Option<usize> {
     // it, ) for a group and " for a double-quoted string.
     let mut closers = vec![')'];
     let mut index = at + 2;
+    // Heredocs opened on the current line, whose bodies start at its end.
+    let mut pending: Vec<Heredoc> = Vec::new();
 
     while let Some(&closer) = closers.last() {
         let Some(&c) = chars.get(index) else {
@@ -506,6 +529,25 @@ fn substitution_end(chars: &[char], at: usize) -> Option<usize> {
                 }
                 '"' => closers.push('"'),
                 '(' => closers.push(')'),
+                // A here-string (<<<) has no body; a heredoc's body is text,
+                // whose quotes and parentheses do not count.
+                '<' if chars[index..].starts_with(&['<', '<']) => index += 2,
+                '<' if chars.get(index) == Some(&'<') => {
+                    let strip_tabs = chars.get(index + 1) == Some(&'-');
+                    let (delimiter, quoted, next) =
+                        heredoc_delimiter(chars, index + 1 + usize::from(strip_tabs));
+                    index = next;
+                    pending.push(Heredoc {
+                        delimiter,
+                        strip_tabs,
+                        quoted,
+                    });
+                }
+                '\n' => {
+                    for heredoc in std::mem::take(&mut pending) {
+                        index = skip_heredoc(chars, index, &heredoc).0;
+                    }
+                }
                 _ => {}
             }
         }
@@ -669,6 +711,83 @@ mod tests {
     }
 
     #[test]
+    fn a_heredoc_inside_a_substitution_keeps_its_quotes_out_of_the_shell() {
+        let line = "git commit -m \"$(cat <<'EOF'\nfix: don't crash\nEOF\n)\" && git push --force";
+        assert_eq!(
+            argv(line),
+            [
+                vec![
+                    "git",
+                    "commit",
+                    "-m",
+                    "$(cat <<'EOF'\nfix: don't crash\nEOF\n)"
+                ],
+                vec!["git", "push", "--force"],
+                vec!["cat"],
+            ]
+        );
+
+        // A quoted delimiter leaves a substitution in the body unread; an
+        // unquoted one reads it, and quotes in either body are plain text.
+        let quoted = "echo \"$(cat <<'EOF'\ndon't \"$(rm -rf x)\nEOF\n)\" && ls";
+        assert_eq!(
+            argv(quoted),
+            [
+                vec!["echo", "$(cat <<'EOF'\ndon't \"$(rm -rf x)\nEOF\n)"],
+                vec!["ls"],
+                vec!["cat"],
+            ]
+        );
+        let unquoted = "echo \"$(cat <<EOF\ndon't \"$(rm -rf x) it's\nEOF\n)\" && ls";
+        assert_eq!(
+            argv(unquoted),
+            [
+                vec!["echo", "$(cat <<EOF\ndon't \"$(rm -rf x) it's\nEOF\n)"],
+                vec!["ls"],
+                vec!["cat"],
+                vec!["rm", "-rf", "x"],
+            ]
+        );
+    }
+
+    #[test]
+    fn heredoc_forms_inside_a_substitution_end_where_the_shell_ends_them() {
+        for line in [
+            "echo \"$(cat <<-EOF\n\tit's )\n\tEOF\n)\" && rm -rf x",
+            "echo \"$(cat <<A <<'B'\nit's\nA\nun'closed )\nB\n)\" && rm -rf x",
+            "echo \"$(cat <<   'EOF'\nit's )\nEOF\n)\" && rm -rf x",
+            "echo \"$(cat <<\"EOF\"\nit's )\nEOF\n)\" && rm -rf x",
+            "echo \"$(cat <<EOF\nnaïve 日本語 don't )\nEOF\n)\" && rm -rf x",
+            "echo \"$(cat <<< 'it)'; true)\" && rm -rf x",
+            "echo \"$(cat <<< \"it's\" <<EOF\nit's )\nEOF\n)\" && rm -rf x",
+        ] {
+            assert!(
+                argv(line)
+                    .iter()
+                    .any(|command| command == &["rm", "-rf", "x"]),
+                "{line}: {:?}",
+                argv(line)
+            );
+            assert_eq!(argv(line)[1], ["rm", "-rf", "x"], "{line}");
+        }
+    }
+
+    #[test]
+    fn an_unterminated_heredoc_inside_a_substitution_ends_with_the_line() {
+        for line in [
+            "echo \"$(cat <<EOF\ndon't",
+            "echo \"$(cat <<'EOF'\nnaïve 日本語\n",
+            "echo \"$(cat <<EOF",
+            "echo \"$(cat <<",
+            "echo \"$(cat <<-",
+            "echo \"$(cat <<<",
+            "echo \"$(cat <<EOF\nEOF",
+        ] {
+            assert!(!argv(line).is_empty(), "{line}");
+        }
+    }
+
+    #[test]
     fn an_unquoted_heredoc_body_runs_its_substitutions() {
         for body in [
             "cat <<EOF\n$(rm -rf x)\nEOF\necho done",
@@ -750,9 +869,18 @@ mod tests {
             assert!(first(line).overwrites(), "{line}");
         }
         for line in [
+            "cmd >> /dev/sda",
+            "cmd 2>> /dev/disk2",
+            "cmd &>> /dev/nvme0n1",
+        ] {
+            assert!(first(line).overwrites(), "{line}");
+        }
+        for line in [
             "cmd >> out.txt",
             "cmd &>> out.txt",
             "cmd > /dev/null",
+            "cmd >> /dev/null",
+            "cmd >> /dev/stderr",
             "cmd 2>&1",
         ] {
             assert!(!first(line).overwrites(), "{line}");
