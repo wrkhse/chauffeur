@@ -101,7 +101,7 @@ replaces the shipped one. Restart the daemon after changing it.
 - `models`: each model's `format` (`gemini` for Google's Decisions API,
   `systemone` for Jev and SubQ, `glide` for Fastino), its `endpoint` and
   `model`, the environment variable holding its `key`, and an optional
-  `timeout_ms` (3,000 by default). Gemini, Jev, SubQ and GLiDE ship.
+  `timeout_ms` (3,000 by default, 100 to 10,000). Gemini, Jev, SubQ and GLiDE ship.
 - `order`: the first model answers; each next one answers only when the one
   before it fails (see Fallback below). `["jev", "subq"]` is Jev with SubQ as its
   fallback; `["subq"]` is SubQ alone.

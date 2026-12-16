@@ -1045,10 +1045,12 @@ compiled in and need a rebuild.
 
 | Variable                  | Default                                                      |
 | ------------------------- | ------------------------------------------------------------ |
-| `GEMINI_API_KEY`          | required when Gemini is selected (the default)               |
-| `FASTINO_API_KEY`         | required when GLiDE is selected anywhere                     |
-| `TYPESAFE_API_KEY`        | required when Jev is selected as primary or fallback         |
-| `SUBQ_API_KEY`            | required when SubQ is selected as primary or fallback        |
+| `GEMINI_API_KEY`          | required while Gemini is in `judge.json`'s `system_one` `order` or `escalate.to` (it is the shipped order) |
+| `TYPESAFE_API_KEY`        | required while Jev is in `order` or `escalate.to`               |
+| `SUBQ_API_KEY`            | required while SubQ is in `order` or `escalate.to`              |
+| `FASTINO_API_KEY`         | required while GLiDE is in `order` or `escalate.to`             |
+| `CHAUFFEUR_JUDGE`, `_FALLBACK` | deprecated; override `system_one.order` (the first model, then its fallback) |
+| `CHAUFFEUR_JUDGE_ESCALATE`, `_ESCALATE_BELOW`, `_REVIEW` | deprecated; override `system_one.escalate` (`none` clears it) |
 | `CHAUFFEUR_CONFIG_DIR`    | `~/.config/chauffeur`                                        |
 | `CHAUFFEUR_SKILLS_DIR`    | the plugin package's `skills/`, else `$CHAUFFEUR_CONFIG_DIR/skills` |
 | `CHAUFFEUR_STATE_DIR`     | `$XDG_STATE_HOME/chauffeur`, else `~/.local/state/chauffeur` |

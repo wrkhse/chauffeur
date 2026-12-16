@@ -21,6 +21,9 @@ const SHIPPED: &str = include_str!("../../../skills/config/judge.json");
 const RETRY_AFTER: Duration = Duration::from_secs(60);
 /// The benchmarked bar: answers under this effective confidence escalate.
 const DEFAULT_ESCALATE_BELOW: f32 = 0.6;
+/// A model's `timeout_ms`: long enough for a hosted call, short enough that
+/// a fallback still answers inside the daemon's 15-second reply.
+const TIMEOUT_MS: std::ops::RangeInclusive<u64> = 100..=10_000;
 /// The variables that chose judges before `judge.json` did. Still honoured,
 /// over the file, until they are removed.
 const LEGACY_ENV: [&str; 5] = [
@@ -209,6 +212,22 @@ impl JudgeConfig {
                     file.models.keys().cloned().collect::<Vec<_>>().join(", ")
                 )
             })?;
+            for (field, value) in [
+                ("endpoint", &entry.endpoint),
+                ("model", &entry.model),
+                ("key.env", &entry.key.env),
+            ] {
+                if value.trim().is_empty() {
+                    return Err(format!("models.{name}.{field} is empty"));
+                }
+            }
+            if let Some(ms) = entry.timeout_ms.filter(|ms| !TIMEOUT_MS.contains(ms)) {
+                return Err(format!(
+                    "models.{name}.timeout_ms is {ms}; it must be {} to {}",
+                    TIMEOUT_MS.start(),
+                    TIMEOUT_MS.end()
+                ));
+            }
             let api_key = key(&entry.key.env).ok_or_else(|| {
                 format!(
                     "{} is required for the {name} judge; set it, or put another model first in order",
@@ -374,30 +393,38 @@ fn legacy(file: &mut SystemOneFile, var: &dyn Fn(&str) -> Option<String>) -> Res
         file.order.extend(fallback);
     }
 
-    let below = var("CHAUFFEUR_JUDGE_ESCALATE_BELOW")
-        .map(|text| {
-            text.parse::<f32>()
-                .ok()
-                .filter(|below| *below > 0.0 && *below <= 1.0)
-                .ok_or("CHAUFFEUR_JUDGE_ESCALATE_BELOW must be a number above 0 and at most 1")
-        })
-        .transpose()?;
     match var("CHAUFFEUR_JUDGE_ESCALATE").as_deref() {
         Some("none") => file.escalate = None,
         Some(to) => {
+            let kept = file.escalate.take();
             file.escalate = Some(EscalateEntry {
                 to: to.to_string(),
-                below: below.or(file.escalate.as_ref().and_then(|e| e.below)),
-                review: var("CHAUFFEUR_JUDGE_REVIEW")
-                    .or_else(|| file.escalate.as_ref().and_then(|e| e.review.clone())),
+                below: kept.as_ref().and_then(|escalate| escalate.below),
+                review: kept.and_then(|escalate| escalate.review),
             });
         }
-        None => {
-            if let Some(escalate) = &mut file.escalate {
-                escalate.below = below.or(escalate.below);
-                escalate.review = var("CHAUFFEUR_JUDGE_REVIEW").or(escalate.review.take());
+        None => {}
+    }
+    // The bar and the review shape an escalation; with none, they are left
+    // unread, as they always were, and the startup warning names them.
+    let Some(escalate) = &mut file.escalate else {
+        for name in ["CHAUFFEUR_JUDGE_ESCALATE_BELOW", "CHAUFFEUR_JUDGE_REVIEW"] {
+            if var(name).is_some() {
+                eprintln!("chauffeur: {name} is ignored: no escalation is configured");
             }
         }
+        return Ok(());
+    };
+    if let Some(text) = var("CHAUFFEUR_JUDGE_ESCALATE_BELOW") {
+        escalate.below = Some(
+            text.parse::<f32>()
+                .ok()
+                .filter(|below| *below > 0.0 && *below <= 1.0)
+                .ok_or("CHAUFFEUR_JUDGE_ESCALATE_BELOW must be a number above 0 and at most 1")?,
+        );
+    }
+    if let Some(review) = var("CHAUFFEUR_JUDGE_REVIEW") {
+        escalate.review = Some(review);
     }
     Ok(())
 }
@@ -712,6 +739,35 @@ mod tests {
     }
 
     #[test]
+    fn a_chosen_model_needs_its_fields_and_a_timeout_in_range() {
+        let both = keys(&["GEMINI_API_KEY"]);
+        for (change, wanted) in [
+            (
+                (|entry: &mut ModelEntry| entry.endpoint = String::new()) as fn(&mut ModelEntry),
+                "models.gemini.endpoint is empty",
+            ),
+            (
+                |entry| entry.model = " ".into(),
+                "models.gemini.model is empty",
+            ),
+            (
+                |entry| entry.key.env = String::new(),
+                "models.gemini.key.env is empty",
+            ),
+            (|entry| entry.timeout_ms = Some(0), "timeout_ms is 0"),
+            (
+                |entry| entry.timeout_ms = Some(600_000),
+                "timeout_ms is 600000",
+            ),
+        ] {
+            let mut file = shipped();
+            change(file.models.get_mut("gemini").unwrap());
+            let error = JudgeConfig::from_file(&file, &both, None).err().unwrap();
+            assert!(error.contains(wanted), "{error}");
+        }
+    }
+
+    #[test]
     fn the_deprecated_variables_still_choose_over_the_file() {
         let env = |pairs: &'static [(&'static str, &'static str)]| {
             move |name: &str| {
@@ -761,13 +817,33 @@ mod tests {
             )
             .is_err()
         );
+        // Without an escalation, the bar is never read.
         assert!(
             legacy(
                 &mut file,
                 &env(&[("CHAUFFEUR_JUDGE_ESCALATE_BELOW", "high")])
             )
+            .is_ok()
+        );
+        assert!(
+            legacy(
+                &mut file,
+                &env(&[
+                    ("CHAUFFEUR_JUDGE_ESCALATE", "glide"),
+                    ("CHAUFFEUR_JUDGE_ESCALATE_BELOW", "high")
+                ])
+            )
             .is_err()
         );
+        // `none` clears the file's escalation.
+        let mut file = shipped();
+        file.escalate = Some(EscalateEntry {
+            to: "glide".into(),
+            below: Some(0.8),
+            review: None,
+        });
+        legacy(&mut file, &env(&[("CHAUFFEUR_JUDGE_ESCALATE", "none")])).unwrap();
+        assert!(file.escalate.is_none());
         let mut file = shipped();
         legacy(
             &mut file,
