@@ -19,8 +19,8 @@ steers, permission decisions) from the daemon's audit log.
 - `opencode` and `chauffeur` on `PATH` (or pass `--opencode BIN` / `--chauffeur BIN`).
 - The Chauffeur OpenCode plugin installed globally. Base runs disable it per
   project with `"-chauffeur"`.
-- `TYPESAFE_API_KEY` in the environment: each Chauffeur run starts its own
-  daemon, which needs it for Jev. The daemon loads this checkout's `skills/`
+- `GEMINI_API_KEY` in the environment: each Chauffeur run starts its own
+  daemon, which needs it for the default Gemini judge. The daemon loads this checkout's `skills/`
   (or `CHAUFFEUR_SKILLS_DIR`) and a config folder of the run's own, so your
   `~/.config/chauffeur` rules and overrides never reach a benchmark.
 - Credentials for the model provider (the default model is `openai/gpt-6-luna`).
@@ -85,8 +85,8 @@ cargo run -q -p chauffeur-bench -- verify --harbor harbor --parallel 6
 variant and round, with each round starting one variant later so a slow hour
 is shared out. Variants come from `variants.json`: `base` is plain OpenCode V2,
 the others load Chauffeur from the Linux tarball `harbor/build.sh` writes, with
-their `disable` list and `config` folder. The agent reads `TYPESAFE_*`, `SUBQ_*`
-and `FASTINO_*` from Harbor's own environment for the judges, so no secret goes
+their `disable` list and `config` folder. The agent reads `GEMINI_*`, `TYPESAFE_*`,
+`SUBQ_*` and `FASTINO_*` from Harbor's own environment for the judges, so no secret goes
 on a command line; Harbor passes the model's own key. Harbor has no
 `opencode-go` provider, so for those models `harbor-run` passes
 `--api-key-name OPENCODE_API_KEY` and Harbor reads the key from its environment.

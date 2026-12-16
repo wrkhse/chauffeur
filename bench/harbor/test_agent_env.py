@@ -45,7 +45,7 @@ class DaemonEnv(unittest.TestCase):
             parse_daemon_env("[1]")
 
     def test_a_variant_cannot_set_a_judge_credential(self):
-        for name in ("TYPESAFE_API_KEY", "SUBQ_API_KEY", "FASTINO_API_KEY"):
+        for name in ("GEMINI_API_KEY", "TYPESAFE_API_KEY", "SUBQ_API_KEY", "FASTINO_API_KEY"):
             with self.assertRaises(ValueError, msg=name):
                 parse_daemon_env({name: "x"})
 

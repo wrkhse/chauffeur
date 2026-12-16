@@ -12,6 +12,13 @@
     "key_env": "SUBQ_API_KEY"
   },
   {
+    "name": "gemini-decision-2",
+    "url": "https://generativelanguage.googleapis.com/v1beta/decisions",
+    "model": "gemini-decision-2",
+    "key_env": "GEMINI_API_KEY",
+    "dialect": "gemini"
+  },
+  {
     "name": "clef",
     "url": "https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/cloudflare/clef",
     "model": "clef",

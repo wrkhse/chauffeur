@@ -22,6 +22,7 @@ members = [
   "judges/http",
   "judges/subq",
   "judges/glide",
+  "judges/gemini",
   "bench",
 ]
 
@@ -42,6 +43,7 @@ chauffeur-judge-facts = { path = "judges/facts" }
 chauffeur-judge-http = { path = "judges/http" }
 chauffeur-judge-subq = { path = "judges/subq" }
 chauffeur-judge-glide = { path = "judges/glide" }
+chauffeur-judge-gemini = { path = "judges/gemini" }
 chauffeur-plugin-anthropic = { path = "plugins/anthropic" }
 chauffeur-plugin-openai = { path = "plugins/openai" }
 chauffeur-capability-model-router = { path = "capabilities/model-router" }
