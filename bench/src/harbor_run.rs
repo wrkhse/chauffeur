@@ -90,7 +90,8 @@ pub struct Estimate {
 /// # Errors
 /// An unreadable folder, or one with no trials.
 pub fn estimate(dir: &Path, prices: Prices) -> Result<Estimate, String> {
-    let trials = trials_under(dir, 3)?;
+    let mut budget = MAX_ENTRIES;
+    let trials = trials_under(dir, 3, &mut budget)?;
     if trials.is_empty() {
         return Err(format!("no Harbor trials under {}", dir.display()));
     }
@@ -106,9 +107,14 @@ pub fn estimate(dir: &Path, prices: Prices) -> Result<Estimate, String> {
     })
 }
 
+/// Folder entries an estimate reads at most, so a wrong `--estimate-from`
+/// (a home folder) fails rather than walking it.
+const MAX_ENTRIES: usize = 100_000;
+
 /// Trials in `dir` and its folders, a few levels down (a `harbor-run` folder's
-/// trials sit at `jobs/<job>/<trial>`); links are not followed.
-fn trials_under(dir: &Path, depth: usize) -> Result<Vec<Trial>, String> {
+/// trials sit at `jobs/<job>/<trial>`); links are not followed. An entry that
+/// cannot be read fails the estimate, as a partial one would be too low.
+fn trials_under(dir: &Path, depth: usize, budget: &mut usize) -> Result<Vec<Trial>, String> {
     // A malformed trial fails the estimate rather than leaving it out.
     let mut found = harbor::read_job(dir)?;
     if depth == 0 {
@@ -117,11 +123,21 @@ fn trials_under(dir: &Path, depth: usize) -> Result<Vec<Trial>, String> {
     let entries =
         std::fs::read_dir(dir).map_err(|error| format!("read {}: {error}", dir.display()))?;
 
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("read {}: {error}", dir.display()))?;
+        *budget = budget.checked_sub(1).ok_or_else(|| {
+            format!(
+                "{}: more than {MAX_ENTRIES} entries; is it a pilot's folder?",
+                dir.display()
+            )
+        })?;
         let path = entry.path();
+        let kind = entry
+            .file_type()
+            .map_err(|error| format!("read {}: {error}", path.display()))?;
         // Trial folders were read above; descend into the others.
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) && !harbor::is_trial(&path) {
-            found.extend(trials_under(&path, depth - 1)?);
+        if kind.is_dir() && !harbor::is_trial(&path) {
+            found.extend(trials_under(&path, depth - 1, budget)?);
         }
     }
 
@@ -205,9 +221,10 @@ pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
     let cap = options
         .max_usd
         .ok_or("a run spends money: give --max-usd (see --dry-run for an estimate)")?;
-    if let Some((variant, name)) = secret_env(&variants) {
+    if let Some((variant, name)) = unlisted_env(&variants) {
         return Err(format!(
-            "variant {variant}: env {name} looks like a credential, and variant env goes on Harbor's command line; put it in Harbor's own environment"
+            "variant {variant}: env {name} is not one a variant may set ({}); variant env goes on Harbor's command line, so a credential belongs in Harbor's own environment",
+            VARIANT_ENV.join(", ")
         ));
     }
     let single = tasks.len() * variants.len() * options.trials == 1;
@@ -318,30 +335,36 @@ pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
     report(dir, None, options.prices)
 }
 
-/// A variant's env name that looks like a credential: a judge's, or a key,
-/// token, secret or password.
-#[must_use]
-pub fn secret_env(variants: &[Variant]) -> Option<(String, String)> {
-    const JUDGES: [&str; 3] = ["TYPESAFE_", "SUBQ_", "FASTINO_"];
-    const SECRETS: [&str; 7] = [
-        "KEY",
-        "TOKEN",
-        "SECRET",
-        "PASS",
-        "CREDENTIAL",
-        "BEARER",
-        "AUTH",
-    ];
+/// The plugin's settings a variant may set; OpenCode reads them, the daemon
+/// does not.
+pub const PLUGIN_ENV: [&str; 1] = ["CHAUFFEUR_HOST_SKILLS"];
 
+/// The environment a variant may set: the plugin's settings, the daemon's
+/// that pick a judge, a ranking or a switch, and Rust's logging. None holds a
+/// secret, so passing them on Harbor's command line (`--ae`) shows nothing
+/// that should stay hidden. `harbor/agent_env.py` lists the daemon's.
+pub const VARIANT_ENV: [&str; 11] = [
+    "CHAUFFEUR_HOST_SKILLS",
+    "CHAUFFEUR_JUDGE",
+    "CHAUFFEUR_JUDGE_FALLBACK",
+    "CHAUFFEUR_JUDGE_ESCALATE",
+    "CHAUFFEUR_JUDGE_ESCALATE_BELOW",
+    "CHAUFFEUR_JUDGE_REVIEW",
+    "CHAUFFEUR_RANKING",
+    "CHAUFFEUR_EMBEDDINGS",
+    "CHAUFFEUR_IDLE_STEERING",
+    "RUST_LOG",
+    "RUST_BACKTRACE",
+];
+
+/// The first variant env name not in [`VARIANT_ENV`], with its variant.
+#[must_use]
+pub fn unlisted_env(variants: &[Variant]) -> Option<(String, String)> {
     variants.iter().find_map(|variant| {
         variant
             .env
             .keys()
-            .find(|name| {
-                let upper = name.to_ascii_uppercase();
-                JUDGES.iter().any(|judge| upper.starts_with(judge))
-                    || SECRETS.iter().any(|secret| upper.contains(secret))
-            })
+            .find(|name| !VARIANT_ENV.contains(&name.as_str()))
             .map(|name| (variant.id.clone(), name.clone()))
     })
 }
@@ -387,8 +410,7 @@ pub fn extras(root: &Path, variant: &Variant, options: &Options) -> JobExtras {
         }
     }
     // Judge credentials stay in Harbor's environment, which the agent reads,
-    // rather than on its command line; `run` refuses a variant env that looks
-    // like one.
+    // rather than on its command line; `run` passes only `VARIANT_ENV`.
     for (name, value) in variant.env.clone() {
         args.push("--ae".into());
         args.push(format!("{name}={value}"));
@@ -443,6 +465,21 @@ pub fn report(
             continue;
         }
         for trial in harbor::read_job(&folder)? {
+            // Harbor runs each task once per job; a second would pair one way
+            // and count both ways, so the report refuses it.
+            if samples.iter().any(|sample: &Sample| {
+                sample.variant == job.variant
+                    && sample.round == job.round
+                    && sample.trial.task == trial.task
+            }) {
+                return Err(format!(
+                    "{}: two trials of {} for {} round {}",
+                    folder.display(),
+                    trial.task,
+                    job.variant,
+                    job.round
+                ));
+            }
             samples.push(Sample {
                 variant: job.variant.clone(),
                 round: job.round,
