@@ -14,9 +14,9 @@ Agent kwargs (`--ak`):
   tarball   host path of the release tarball; omit for plain OpenCode
   disable   comma-separated capabilities to leave out (CHAUFFEUR_DISABLE)
   chauffeur_config  host folder of Chauffeur config overrides for this variant
-  daemon_env        JSON object of extra environment for the daemon: CHAUFFEUR_*
-                    settings, RUST_LOG and RUST_BACKTRACE only, such as
-                    {"RUST_LOG": "debug"}
+  daemon_env        JSON object of extra environment for the daemon: the
+                    Chauffeur settings in agent_env.SETTINGS, RUST_LOG and
+                    RUST_BACKTRACE only, such as {"RUST_LOG": "debug"}
 """
 
 import os
@@ -29,7 +29,7 @@ from pydantic import Field
 from harbor.agents.installed.opencode_v2 import OpenCodeV2, OpenCodeV2Options
 from harbor.environments.base import BaseEnvironment
 
-from agent_env import daemon_env, forwarded_env, parse_daemon_env
+from agent_env import NPM, daemon_env, forwarded_env, parse_daemon_env, unpack_command
 
 PREFIX = "/opt/chauffeur"
 PORT = 47100
@@ -38,12 +38,6 @@ URL = f"http://127.0.0.1:{PORT}"
 # them exactly, so a bump there reaches the trials.
 PLUGIN_PACKAGE = Path(__file__).resolve().parents[2] / "adapters" / "opencode"
 PLUGIN_UPLOAD = "/tmp/chauffeur-plugin"
-# The npm that ships with Node, not the first on PATH: a task may stub npm out
-# (project-package-manager does, to test the agent's choice of tool).
-NPM = (
-    'node "$(dirname "$(readlink -f "$(command -v node)")")'
-    '/../lib/node_modules/npm/bin/npm-cli.js"'
-)
 HEALTH_WAIT_SECONDS = 30
 
 
@@ -85,19 +79,7 @@ class ChauffeurOpenCode(OpenCodeV2):
         await self.exec_as_root(environment, command=f"mkdir -p {PLUGIN_UPLOAD} && chmod 755 {PLUGIN_UPLOAD}")
         for name in ("package.json", "package-lock.json"):
             await environment.upload_file(PLUGIN_PACKAGE / name, f"{PLUGIN_UPLOAD}/{name}")
-        await self.exec_as_root(
-            environment,
-            # Extracted as root, so only plain files and folders inside PREFIX:
-            # no absolute or .. paths, no links, no setuid or setgid bits.
-            command=(
-                "t=/tmp/chauffeur.tar.gz; "
-                "if tar -tzf $t | grep -qE '^/|(^|/)[.][.](/|$)' "
-                "|| tar -tvzf $t | grep -qvE '^[-d]' "
-                "|| tar -tvzf $t | grep -qE '^.{3}[sS]|^.{6}[sS]'; then "
-                "echo 'chauffeur tarball holds an unsafe entry' >&2; exit 1; fi; "
-                f"mkdir -p {PREFIX} && tar -xzf $t --no-same-owner --no-same-permissions -C {PREFIX} && rm $t"
-            ),
-        )
+        await self.exec_as_root(environment, command=unpack_command("/tmp/chauffeur.tar.gz", PREFIX))
         config_dir = "/tmp/chauffeur-config"
         await self.exec_as_agent(environment, command=f"mkdir -p {config_dir} {shlex.quote(self._state_dir)}")
         if self._overrides is not None:
