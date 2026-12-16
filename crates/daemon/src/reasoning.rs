@@ -37,6 +37,13 @@ struct JudgeFile {
     #[serde(default)]
     #[expect(dead_code, reason = "facts rules are read where the engine is built")]
     facts: serde::de::IgnoredAny,
+    /// Read by [`crate::judge`].
+    #[serde(default)]
+    #[expect(
+        dead_code,
+        reason = "System One's models are read where its judge is built"
+    )]
+    system_one: serde::de::IgnoredAny,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -298,7 +305,7 @@ pub(crate) fn require_profile(config_dir: &Path, profile: &str) -> Result<(), St
         Ok(())
     } else {
         Err(format!(
-            "CHAUFFEUR_JUDGE_REVIEW names System Two profile {profile}, which judge.json does not define"
+            "system_one.escalate.review names System Two profile {profile}, which judge.json does not define"
         ))
     }
 }

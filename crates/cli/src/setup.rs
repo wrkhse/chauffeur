@@ -10,6 +10,14 @@ use std::path::{Path, PathBuf};
 
 /// The plugin shim a formula installs beside the daemon.
 const SHIM: &str = "share/chauffeur/opencode-plugin.js";
+/// The judges' keys the service env file carries, when this shell has them;
+/// the first is the default judge's, asked for when none is set.
+const KEYS: [&str; 4] = [
+    "GEMINI_API_KEY",
+    "TYPESAFE_API_KEY",
+    "SUBQ_API_KEY",
+    "FASTINO_API_KEY",
+];
 /// The npm package whose plugin would load beside this one.
 const NPM_PACKAGE: &str = "@fdcn/chauffeur";
 
@@ -41,9 +49,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
         },
         opencode: opencode_dir(&home),
         service: flag("--service").then(|| service_env(&home)),
-        key: std::env::var("GEMINI_API_KEY")
-            .ok()
-            .filter(|key| !key.is_empty()),
+        keys: KEYS
+            .iter()
+            .filter_map(|name| {
+                let key = std::env::var(name).ok().filter(|key| !key.is_empty())?;
+                Some(((*name).to_string(), key))
+            })
+            .collect(),
         force: flag("--force"),
         dry_run: flag("--dry-run"),
     };
@@ -65,7 +77,8 @@ struct Options {
     opencode: PathBuf,
     /// Where `brew services` reads this formula's environment, when asked.
     service: Option<PathBuf>,
-    key: Option<String>,
+    /// Each judge key found, by its variable.
+    keys: Vec<(String, String)>,
     force: bool,
     dry_run: bool,
 }
@@ -95,12 +108,12 @@ fn setup(options: &Options) -> Result<Vec<String>, String> {
         ));
     }
     if options.service.is_some()
-        && options
-            .key
-            .as_deref()
-            .is_some_and(|key| key.contains(['\r', '\n']))
+        && let Some((name, _)) = options
+            .keys
+            .iter()
+            .find(|(_, key)| key.contains(['\r', '\n']))
     {
-        return Err("GEMINI_API_KEY must fit on one line".into());
+        return Err(format!("{name} must fit on one line"));
     }
 
     let link = options.opencode.join("plugins/chauffeur.js");
@@ -129,7 +142,7 @@ fn setup(options: &Options) -> Result<Vec<String>, String> {
     }
 
     if let Some(env) = &options.service {
-        done.extend(service(env, options.key.as_deref(), options.dry_run)?);
+        done.extend(service(env, &options.keys, options.dry_run)?);
     }
 
     Ok(done)
@@ -154,10 +167,10 @@ fn replace_link(link: &Path, plugin: &Path) -> Result<(), String> {
     Err("linking the plugin needs a Unix system".into())
 }
 
-/// Create the service env file, readable by you alone, with the key from
-/// this environment or a line to fill in. An existing file keeps its
+/// Create the service env file, readable by you alone, with the judges' keys
+/// from this environment or a line to fill in. An existing file keeps its
 /// contents and is made private.
-fn service(env: &Path, key: Option<&str>, dry_run: bool) -> Result<Vec<String>, String> {
+fn service(env: &Path, keys: &[(String, String)], dry_run: bool) -> Result<Vec<String>, String> {
     let shown = env.display();
     let mut done = Vec::new();
 
@@ -170,10 +183,13 @@ fn service(env: &Path, key: Option<&str>, dry_run: bool) -> Result<Vec<String>, 
         }
         done.push(format!("{shown} exists; kept it"));
     } else {
-        let line = key.map_or_else(
-            || "# GEMINI_API_KEY=your key\n".to_string(),
-            |key| format!("GEMINI_API_KEY={key}\n"),
-        );
+        let line = if keys.is_empty() {
+            format!("# {}=your key\n", KEYS[0])
+        } else {
+            keys.iter()
+                .map(|(name, key)| format!("{name}={key}\n"))
+                .collect()
+        };
 
         if !dry_run {
             let folder = env.parent().ok_or("the env file has no parent")?;
@@ -193,9 +209,11 @@ fn service(env: &Path, key: Option<&str>, dry_run: bool) -> Result<Vec<String>, 
 
         let wrote = if dry_run { "would write" } else { "wrote" };
 
-        done.push(match key {
-            Some(_) => format!("{wrote} {shown} with GEMINI_API_KEY from this shell"),
-            None => format!("{wrote} {shown}; add GEMINI_API_KEY to it"),
+        let names: Vec<&str> = keys.iter().map(|(name, _)| name.as_str()).collect();
+        done.push(if names.is_empty() {
+            format!("{wrote} {shown}; add {} to it", KEYS[0])
+        } else {
+            format!("{wrote} {shown} with {} from this shell", names.join(", "))
         });
     }
 
@@ -337,7 +355,7 @@ mod tests {
             plugin,
             opencode: root.join("config/opencode"),
             service: None,
-            key: None,
+            keys: Vec::new(),
             force: false,
             dry_run: false,
         }
@@ -409,7 +427,10 @@ mod tests {
         let env = root.join("services/chauffeur.env");
         let options = Options {
             service: Some(env.clone()),
-            key: Some("gk-test".into()),
+            keys: vec![
+                ("GEMINI_API_KEY".into(), "gk-test".into()),
+                ("TYPESAFE_API_KEY".into(), "tsk-test".into()),
+            ],
             ..self::options(&root)
         };
         let mode = || std::fs::metadata(&env).unwrap().permissions().mode() & 0o777;
@@ -417,7 +438,7 @@ mod tests {
         setup(&options).unwrap();
         assert_eq!(
             std::fs::read_to_string(&env).unwrap(),
-            "GEMINI_API_KEY=gk-test\n"
+            "GEMINI_API_KEY=gk-test\nTYPESAFE_API_KEY=tsk-test\n"
         );
         assert_eq!(mode(), 0o600);
 
@@ -457,17 +478,21 @@ mod tests {
         let env = root.join("linked.env");
         std::os::unix::fs::symlink(&original, &env).unwrap();
         assert!(
-            service(&env, Some("secret"), false)
+            service(&env, &[("GEMINI_API_KEY".into(), "secret".into())], false)
                 .unwrap_err()
                 .contains("symlink")
         );
         assert_eq!(std::fs::read_to_string(&original).unwrap(), "keep me");
         let options = Options {
             service: Some(root.join("service.env")),
-            key: Some("key\nOTHER=value".into()),
+            keys: vec![("SUBQ_API_KEY".into(), "key\nOTHER=value".into())],
             ..options(&root)
         };
-        assert!(setup(&options).unwrap_err().contains("one line"));
+        assert!(
+            setup(&options)
+                .unwrap_err()
+                .contains("SUBQ_API_KEY must fit on one line")
+        );
         assert!(!options.opencode.join("plugins").exists());
     }
 }

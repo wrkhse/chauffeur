@@ -238,27 +238,21 @@ none is running.
 
 Google's Gemini Decision 2 is the default; it reads `GEMINI_API_KEY`. On 94
 labelled questions it was right 94% of the time (Jev, the earlier default: 84%),
-at a median of about 150 ms. Jev stays available as `CHAUFFEUR_JUDGE=jev` with
-`TYPESAFE_API_KEY`. To use [SubQ Snap](https://docs.subq.ai/endpoints/decisions-api/)
-as a fallback, with both API keys in the daemon's environment:
+at a median of about 150 ms. The judges are chosen in
+`~/.config/chauffeur/judge.json`, which overlays the shipped
+[`skills/config/judge.json`](skills/config/judge.json). To use Jev, with
+[SubQ Snap](https://docs.subq.ai/endpoints/decisions-api/) when Jev fails:
 
-```sh
-export CHAUFFEUR_JUDGE_FALLBACK=subq
+```json
+{ "system_one": { "order": ["jev", "subq"] } }
 ```
 
-To use SubQ as the primary judge instead:
-
-```sh
-export CHAUFFEUR_JUDGE=subq
-export CHAUFFEUR_JUDGE_FALLBACK=none
-```
-
-SubQ reads `SUBQ_API_KEY`. Restart the daemon after changing these variables.
-Fallback happens only on failed calls or invalid answers, never to override a
-valid low-confidence answer. A failed primary is retried after 60 seconds.
-Each provider has a 3-second timeout. [Judge configuration](docs/judges.md)
-covers reverse fallback, recording, and retention. Image inputs are not wired
-into Chauffeur yet.
+Jev reads `TYPESAFE_API_KEY` and SubQ `SUBQ_API_KEY`. Restart the daemon after
+changing the file. Fallback happens only on failed calls or invalid answers,
+never to override a valid low-confidence answer. A failed model is retried
+after 60 seconds. Each has a 3-second timeout. [Judge configuration](docs/judges.md)
+covers every field, escalation, recording, and retention. Image inputs are not
+wired into Chauffeur yet.
 
 If every configured judge fails, Chauffeur stands aside:
 

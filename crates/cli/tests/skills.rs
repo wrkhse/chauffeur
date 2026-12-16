@@ -73,6 +73,16 @@ impl Fixture {
     }
 
     fn start(&mut self) -> String {
+        // The same fixture server answers as the judge.
+        std::fs::write(
+            self.root.join("config/judge.json"),
+            serde_json::to_vec(&json!({ "system_one": {
+                "models": { "jev": { "endpoint": self.source.trim_end_matches('/') } },
+                "order": ["jev"]
+            }}))
+            .unwrap(),
+        )
+        .unwrap();
         let port = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -81,10 +91,6 @@ impl Fixture {
         let daemon = Command::new(env!("CARGO_BIN_EXE_chauffeur"))
             .args(["daemon", "--port", &port.to_string()])
             .env("TYPESAFE_API_KEY", "test")
-            // The same fixture server answers as the judge.
-            .env("TYPESAFE_BASE_URL", self.source.trim_end_matches('/'))
-            .env("CHAUFFEUR_JUDGE", "jev")
-            .env("CHAUFFEUR_JUDGE_FALLBACK", "none")
             .env("CHAUFFEUR_CONFIG_DIR", self.root.join("config"))
             .env("CHAUFFEUR_STATE_DIR", self.root.join("state"))
             .env(

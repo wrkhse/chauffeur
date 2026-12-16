@@ -33,7 +33,7 @@ pub struct HttpConfig {
 pub struct HttpClient {
     glide: bool,
     gemini: bool,
-    name: &'static str,
+    name: String,
     http: reqwest::blocking::Client,
     endpoint: String,
     api_key: String,
@@ -43,7 +43,8 @@ pub struct HttpClient {
 
 impl HttpClient {
     /// Build the blocking HTTP client. Must not run inside an async runtime.
-    pub fn new(name: &'static str, config: HttpConfig) -> Result<Self, String> {
+    pub fn new(name: impl Into<String>, config: HttpConfig) -> Result<Self, String> {
+        let name = name.into();
         let http = reqwest::blocking::Client::builder()
             .timeout(config.timeout)
             .build()
@@ -78,6 +79,13 @@ impl HttpClient {
         client.gemini = true;
         client.endpoint = format!("{base_url}/v1beta/decisions");
         Ok(client)
+    }
+
+    /// The same client under another name, as its errors and recordings say.
+    #[must_use]
+    pub fn named(mut self, name: impl Into<String>) -> Self {
+        self.name = name.into();
+        self
     }
 
     fn call(&self, body: &Value, timeout: Option<Duration>) -> Result<Vec<Answer>, SystemOneError> {
@@ -115,7 +123,7 @@ impl HttpClient {
             )));
         }
 
-        parse_answers(self.name, &bytes, self.glide)
+        parse_answers(&self.name, &bytes, self.glide)
     }
 }
 
@@ -203,7 +211,7 @@ fn answers_json(answers: &[Answer]) -> Value {
 
 impl SystemOne for HttpClient {
     fn name(&self) -> &str {
-        self.name
+        &self.name
     }
 
     fn ask(&mut self, state: &str, questions: &[Question]) -> Result<Vec<Answer>, SystemOneError> {
@@ -251,7 +259,7 @@ impl HttpClient {
 
         record(
             self.record.as_deref(),
-            self.name,
+            &self.name,
             &body,
             &result,
             started.elapsed(),
