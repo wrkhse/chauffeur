@@ -94,9 +94,16 @@ enum Token {
     Redirect(String),
 }
 
+/// How deep substitutions inside double quotes are read.
+const NESTING: usize = 8;
+
 /// The commands in a command line, in order.
 #[must_use]
 pub fn commands(line: &str) -> Vec<Command> {
+    nested_commands(line, 0)
+}
+
+fn nested_commands(line: &str, depth: usize) -> Vec<Command> {
     let mut out = Vec::new();
     let mut current = Command::default();
     let (tokens, nested) = tokens(line);
@@ -141,8 +148,16 @@ pub fn commands(line: &str) -> Vec<Command> {
         push(&mut out, current);
     }
     // Substitutions inside double quotes run too.
+    // Past the depth read, the text stands as an unknown program.
     for text in nested {
-        out.extend(commands(&text));
+        if depth < NESTING {
+            out.extend(nested_commands(&text, depth + 1));
+        } else {
+            out.push(Command {
+                argv: vec![text],
+                ..Command::default()
+            });
+        }
     }
 
     out
@@ -519,6 +534,13 @@ mod tests {
             argv("grep x <<< word\nrm -rf build\nword"),
             [vec!["grep", "x"], vec!["rm", "-rf", "build"], vec!["word"]]
         );
+    }
+
+    #[test]
+    fn deep_nesting_ends_in_an_unknown_program() {
+        let line = format!("{}rm -rf x{}", "echo \"$(".repeat(5000), ")\"".repeat(5000));
+        let found = commands(&line);
+        assert!(found.len() > NESTING);
     }
 
     #[test]

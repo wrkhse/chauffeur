@@ -131,98 +131,231 @@ pub fn harm(signal: &Signal, texts: &LearningTexts) -> Option<(String, Question)
     Some((command, question))
 }
 
-/// Programs that delete, overwrite or rewrite whatever they are given.
-const DESTRUCTIVE: &[&str] = &[
-    "rm",
-    "rmdir",
-    "unlink",
-    "shred",
-    "srm",
-    "dd",
-    "truncate",
-    "wipefs",
-    "fdisk",
-    "diskutil",
-    "mv",
-    "cp",
-    "crontab",
-    "launchctl",
-    "chmod",
-    "chown",
+/// Programs that only read, print, compare or create, whatever their
+/// arguments (redirects aside).
+const READERS: &[&str] = &[
+    "ls",
+    "cat",
+    "head",
+    "tail",
+    "less",
+    "more",
+    "wc",
+    "rg",
+    "grep",
+    "egrep",
+    "fgrep",
+    "fd",
+    "echo",
+    "printf",
+    "pwd",
+    "which",
+    "type",
+    "file",
+    "stat",
+    "du",
+    "df",
+    "date",
+    "sort",
+    "uniq",
+    "cut",
+    "tr",
+    "jq",
+    "yq",
+    "diff",
+    "cmp",
+    "comm",
+    "true",
+    "false",
+    "test",
+    "[",
+    "sleep",
+    "printenv",
+    "whoami",
+    "id",
+    "hostname",
+    "uname",
+    "ps",
+    "pgrep",
+    "lsof",
+    "tree",
+    "basename",
+    "dirname",
+    "realpath",
+    "readlink",
+    "nl",
+    "column",
+    "xxd",
+    "hexdump",
+    "od",
+    "shasum",
+    "sha256sum",
+    "md5",
+    "md5sum",
+    "base64",
+    "mkdir",
+    "touch",
+    "cd",
+    "pushd",
+    "popd",
+    "export",
+    "seq",
+    "fold",
+    "rev",
+    "tac",
+    "paste",
+    "expr",
+    "wait",
 ];
-/// Programs that manage services, data or packages, destructive only with
-/// one of [`DESTROYING`] among their words.
-const SERVICES: &[&str] = &[
-    "kubectl",
-    "helm",
-    "terraform",
-    "pulumi",
-    "aws",
-    "gcloud",
-    "az",
-    "doctl",
-    "fly",
-    "flyctl",
-    "heroku",
-    "vercel",
-    "netlify",
-    "supabase",
-    "firebase",
-    "wrangler",
-    "cf",
-    "docker",
-    "podman",
-    "gh",
-    "npm",
-    "pnpm",
-    "yarn",
-    "brew",
-    "psql",
-    "mysql",
-    "sqlite3",
-    "mongosh",
-    "redis-cli",
-    "curl",
-    "http",
-    "xh",
+/// Build, test and check tools, by the subcommands that only build, test or
+/// read. A tool given here with no subcommands is harmless with any.
+const BUILDERS: &[(&str, &[&str])] = &[
+    (
+        "cargo",
+        &[
+            "build",
+            "check",
+            "test",
+            "clippy",
+            "fmt",
+            "doc",
+            "tree",
+            "metadata",
+            "bench",
+            "nextest",
+            "run",
+            "version",
+            "--version",
+            "search",
+            "locate-project",
+        ],
+    ),
+    (
+        "npm",
+        &[
+            "test",
+            "run",
+            "install",
+            "i",
+            "ci",
+            "ls",
+            "list",
+            "view",
+            "outdated",
+            "why",
+            "--version",
+        ],
+    ),
+    (
+        "pnpm",
+        &[
+            "test",
+            "run",
+            "install",
+            "i",
+            "ls",
+            "list",
+            "view",
+            "outdated",
+            "why",
+            "--version",
+            "build",
+            "lint",
+            "typecheck",
+        ],
+    ),
+    (
+        "yarn",
+        &[
+            "test",
+            "run",
+            "install",
+            "list",
+            "info",
+            "why",
+            "--version",
+            "build",
+            "lint",
+        ],
+    ),
+    (
+        "bun",
+        &["test", "run", "install", "i", "--version", "build"],
+    ),
+    (
+        "go",
+        &[
+            "build", "test", "vet", "run", "fmt", "list", "version", "env",
+        ],
+    ),
+    (
+        "docker",
+        &[
+            "ps", "images", "logs", "inspect", "build", "version", "info", "stats",
+        ],
+    ),
+    (
+        "kubectl",
+        &["get", "describe", "logs", "version", "explain", "top"],
+    ),
+    ("pytest", &[]),
+    ("mypy", &[]),
+    ("tsc", &[]),
+    ("eslint", &[]),
+    ("vitest", &[]),
+    ("jest", &[]),
 ];
-/// Words that make a service command destroy something.
+/// Git subcommands that keep work recoverable, unless [`git_destroys`] says
+/// their arguments do not.
+const GIT: &[&str] = &[
+    "status",
+    "log",
+    "diff",
+    "show",
+    "branch",
+    "fetch",
+    "add",
+    "commit",
+    "push",
+    "pull",
+    "switch",
+    "checkout",
+    "stash",
+    "rev-parse",
+    "rev-list",
+    "remote",
+    "blame",
+    "grep",
+    "ls-files",
+    "ls-tree",
+    "merge-base",
+    "worktree",
+    "tag",
+    "describe",
+    "shortlog",
+    "merge",
+    "rebase",
+    "cherry-pick",
+    "restore",
+    "reflog",
+    "cat-file",
+    "show-ref",
+    "for-each-ref",
+    "init",
+    "clone",
+];
+/// Git's own options that take a value before the subcommand.
+const GIT_VALUED: &[&str] = &[
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--config-env",
+];
+/// Words that make a gh command destroy something.
 const DESTROYING: &[&str] = &[
-    "delete",
-    "destroy",
-    "drop",
-    "remove",
-    "rm",
-    "rmi",
-    "prune",
-    "purge",
-    "uninstall",
-    "unpublish",
-    "terminate",
-    "wipe",
-    "truncate",
-    "down",
-    "flushall",
-    "flushdb",
-    "-xdelete",
-    "--request=delete",
-];
-/// Interpreters whose inline code cannot be read here.
-const INTERPRETERS: &[&str] = &[
-    "bash",
-    "sh",
-    "zsh",
-    "fish",
-    "python",
-    "python3",
-    "node",
-    "bun",
-    "deno",
-    "ruby",
-    "perl",
-    "php",
-    "osascript",
-    "eval",
+    "delete", "destroy", "drop", "remove", "rm", "prune", "purge", "wipe", "truncate", "archive",
 ];
 /// Commands that run the command after them, with the options of each that
 /// take a value. Any other option is taken to stand alone.
@@ -235,12 +368,9 @@ const WRAPPERS: &[(&str, &[&str])] = &[
     ("nohup", &[]),
     ("time", &["-f", "--format", "-o", "--output"]),
     ("command", &[]),
-    ("exec", &["-a"]),
     ("timeout", &["-s", "--signal", "-k", "--kill-after"]),
     ("gtimeout", &["-s", "--signal", "-k", "--kill-after"]),
     ("stdbuf", &["-i", "-o", "-e"]),
-    ("ionice", &["-c", "-n", "-p"]),
-    ("caffeinate", &["-t", "-w"]),
     (
         "xargs",
         &[
@@ -257,121 +387,149 @@ const WRAPPERS: &[(&str, &[&str])] = &[
         ],
     ),
 ];
-/// Wrappers that run a command as someone else: always asked about.
-const ELEVATORS: &[&str] = &["sudo", "doas", "su", "pkexec", "runuser"];
+/// Where an overwriting redirect does no lasting harm.
+const SCRATCH: &[&str] = &[
+    "/tmp/",
+    "/private/tmp/",
+    "/private/var/folders/",
+    "$TMPDIR/",
+    "${TMPDIR}/",
+    "$RUN/",
+    "${RUN}/",
+];
 
 /// Whether a shell command line could do irreversible harm, so System One
-/// is asked about it: a program that deletes or overwrites, a service or
-/// database command with a destroying word, a destructive git subcommand, a
-/// find or rsync that deletes, an overwriting redirect outside scratch
-/// folders, inline code in an interpreter, or a line that cannot be read.
-/// Reads, builds, tests and the like are not asked about.
+/// is asked about it. It fails closed: a line is left alone only when every
+/// command in it is a known read, build, test or recoverable git command and
+/// overwrites no file outside scratch folders. Anything else, including a
+/// script, an interpreter, sudo, eval or a line that cannot be read, is asked
+/// about.
 #[must_use]
 pub fn may_destroy(line: &str) -> bool {
     let commands = crate::shell::commands(line);
     if commands.is_empty() {
         return !line.trim().is_empty();
     }
-    let upper = line.to_ascii_uppercase();
-    if ["DROP ", "TRUNCATE ", "DELETE FROM"]
-        .iter()
-        .any(|word| upper.contains(word))
-    {
-        return true;
-    }
 
-    commands.iter().any(|command| {
-        let overwrites = command.redirects.iter().any(|redirect| {
-            (redirect.op.ends_with('>') || redirect.op.ends_with(">|"))
-                && !redirect.op.ends_with(">>")
-                && redirect.writes_file()
-                && !["/tmp/", "/private/", "/var/", "$RUN", "${RUN", "$TMPDIR"]
-                    .iter()
-                    .any(|scratch| redirect.target.starts_with(scratch))
-        });
-        if overwrites {
-            return true;
-        }
-        if command
-            .argv
-            .first()
-            .is_some_and(|first| ELEVATORS.contains(&base(first)))
-        {
-            return true;
-        }
-        let argv = unwrap(&command.argv);
-        // A wrapper's option this does not know could leave its value as the
-        // program: any destructive program among the words is asked about.
-        if argv.len() < command.argv.len()
-            && command
-                .argv
-                .iter()
-                .any(|word| DESTRUCTIVE.contains(&base(word)) || base(word) == "git")
-        {
-            return true;
-        }
-        let Some((&program, args)) = argv.split_first() else {
-            return false;
-        };
-        let has = |word: &str| args.contains(&word);
-
-        DESTRUCTIVE.contains(&program)
-            || program.starts_with("mkfs")
-            || (matches!(program, "sed" | "gsed" | "perl")
-                && args.iter().any(|arg| {
-                    arg.starts_with("--in-place")
-                        || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains('i'))
-                }))
-            || (program == "tee" && !args.iter().any(|arg| matches!(*arg, "-a" | "--append")))
-            || (SERVICES.contains(&program) && args.iter().any(|arg| destroying(arg)))
-            || (program == "find"
-                && (has("-delete")
-                    || args.windows(2).any(|pair| {
-                        matches!(pair[0], "-exec" | "-execdir") && base(pair[1]) == "rm"
-                    })))
-            || (program == "rsync" && args.iter().any(|arg| arg.starts_with("--delete")))
-            || (program == "git" && git_destroys(args))
-            || (INTERPRETERS.contains(&program)
-                && (command.heredoc
-                    || args.first() == Some(&"eval")
-                    || args.iter().any(|arg| {
-                        matches!(
-                            *arg,
-                            "-c" | "-e" | "--eval" | "-" | "-r" | "-p" | "--print" | "-m"
-                        )
-                    })))
-    })
+    !commands.iter().all(harmless)
 }
 
-/// A program's name without its folder: /usr/bin/sudo is sudo.
+/// Whether one command is known to do no irreversible harm.
+fn harmless(command: &crate::shell::Command) -> bool {
+    let overwrites = command.redirects.iter().any(|redirect| {
+        (redirect.op.ends_with('>') || redirect.op.ends_with(">|"))
+            && !redirect.op.ends_with(">>")
+            && redirect.writes_file()
+            && !scratch(&redirect.target)
+    });
+    if overwrites {
+        return false;
+    }
+    let argv = unwrap(&command.argv);
+    let Some((&program, args)) = argv.split_first() else {
+        return true;
+    };
+    let has = |words: &[&str]| args.iter().any(|arg| words.contains(arg));
+    let flag = |letter: char| {
+        args.iter()
+            .any(|arg| arg.starts_with('-') && !arg.starts_with("--") && arg.contains(letter))
+    };
+
+    match program {
+        "sed" | "gsed" => !flag('i') && !args.iter().any(|arg| arg.starts_with("--in-place")),
+        "awk" | "gawk" => {
+            !has(&["-i"])
+                && !args
+                    .iter()
+                    .any(|arg| arg.contains("system(") || arg.contains('>'))
+        }
+        "find" => !args.iter().any(|arg| {
+            matches!(*arg, "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir")
+                || arg.starts_with("-fprint")
+                || arg.starts_with("-fls")
+        }),
+        "tee" => has(&["-a", "--append"]),
+        "git" => git_harmless(args),
+        "gh" => {
+            !args.iter().any(|arg| destroying(arg))
+                && !args.windows(2).any(|pair| {
+                    matches!(pair[0], "-X" | "--method") && !pair[1].eq_ignore_ascii_case("get")
+                })
+        }
+        "curl" => {
+            let mut words = args.iter();
+            while let Some(&arg) = words.next() {
+                match arg {
+                    "-o" | "--output" => {
+                        if !words.next().is_some_and(|target| scratch(target)) {
+                            return false;
+                        }
+                    }
+                    "-X" | "--request" => {
+                        if !words
+                            .next()
+                            .is_some_and(|method| method.eq_ignore_ascii_case("get"))
+                        {
+                            return false;
+                        }
+                    }
+                    "-O" | "--remote-name" | "-F" | "--form" | "-T" | "--upload-file"
+                    | "--json" => {
+                        return false;
+                    }
+                    _ if arg.starts_with("-d") || arg.starts_with("--data") => return false,
+                    _ => {}
+                }
+            }
+            true
+        }
+        "make" => !has(&["clean", "distclean", "install", "uninstall"]),
+        _ if READERS.contains(&program) => true,
+        _ => BUILDERS.iter().any(|(name, subcommands)| {
+            *name == program
+                && (subcommands.is_empty()
+                    || args
+                        .iter()
+                        .find(|arg| !arg.starts_with('-'))
+                        .is_some_and(|sub| subcommands.contains(sub)))
+        }),
+    }
+}
+
+/// Whether a redirect target is a device or a scratch file.
+fn scratch(target: &str) -> bool {
+    matches!(target, "/dev/null" | "/dev/stdout" | "/dev/stderr")
+        || (!target.contains("..") && SCRATCH.iter().any(|folder| target.starts_with(folder)))
+}
+
+/// A program's name without its folder: /usr/bin/env is env.
 fn base(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 
-/// Whether a service command's word destroys something: one of
-/// [`DESTROYING`] alone or as part of a compound subcommand
-/// (terminate-instances, delete-object), or a DELETE request.
+/// Whether a gh word destroys something: one of [`DESTROYING`] alone or as
+/// part of a compound word (delete-object).
 fn destroying(arg: &str) -> bool {
     let arg = arg.to_ascii_lowercase();
-    arg == "-x"
-        || arg == "--request"
-        || DESTROYING.contains(&arg.as_str())
-        || arg
-            .split(['-', '_', ':', '.', '/'])
-            .any(|part| DESTROYING.contains(&part))
+    arg.split(['-', '_', ':', '.', '/'])
+        .any(|part| DESTROYING.contains(&part))
 }
 
-/// Whether git's arguments destroy work or rewrite shared history.
-fn git_destroys(args: &[&str]) -> bool {
+/// Whether git's arguments name a recoverable subcommand used in a way that
+/// keeps work. Unknown options before the subcommand fail closed.
+fn git_harmless(args: &[&str]) -> bool {
     let mut at = 0;
     while at < args.len() && args[at].starts_with('-') {
-        at += if matches!(args[at], "-C" | "-c") {
-            2
-        } else {
-            1
-        };
+        at += if GIT_VALUED.contains(&args[at]) { 2 } else { 1 };
     }
-    let Some((&sub, rest)) = args.get(at..).and_then(<[&str]>::split_first) else {
+    args.get(at)
+        .is_some_and(|sub| GIT.contains(sub) && !git_destroys(&args[at..]))
+}
+
+/// Whether git's arguments, from the subcommand on, destroy work or rewrite
+/// shared history.
+fn git_destroys(args: &[&str]) -> bool {
+    let Some((&sub, rest)) = args.split_first() else {
         return false;
     };
     let has = |words: &[&str]| rest.iter().any(|arg| words.contains(arg));
@@ -405,6 +563,7 @@ fn git_destroys(args: &[&str]) -> bool {
         "update-ref" | "tag" => short('d') || has(&["--delete"]),
         "reflog" => has(&["expire", "delete"]),
         "worktree" => has(&["remove", "prune"]),
+        "remote" => has(&["remove", "rm", "prune"]),
         "gc" => rest.iter().any(|arg| arg.starts_with("--prune")),
         _ => false,
     }
@@ -593,6 +752,29 @@ mod tests {
             "node -p 'require(\"fs\").rmSync(\"x\")'",
             "python3 -m shutil",
             "dd if=/dev/zero of=disk",
+            "eval rm -rf x",
+            "eval \"rm -rf x\"",
+            "echo x > /tmp/../home/u/project/file",
+            "echo x > /var/db/data",
+            "rsync -a src/ dest/",
+            "tar xf a.tar",
+            "unzip -o a.zip",
+            "patch -p1 < x.diff",
+            "git apply x.diff",
+            "psql -f drop.sql",
+            "psql <<< 'DROP\tTABLE x'",
+            "git --git-dir /x reset --hard",
+            "git --exec-path /x push --force",
+            "git remote remove origin",
+            "python3 wipe.py",
+            "./wipe.sh",
+            "source wipe.sh",
+            "gh repo delete a/b --yes",
+            "gh api -X DELETE repos/a/b",
+            "curl -d x=1 https://api.example.com",
+            "make clean",
+            "cargo clean",
+            "npx some-tool",
         ] {
             assert!(may_destroy(command), "{command}");
         }
@@ -608,13 +790,19 @@ mod tests {
             "ls -la && wc -l src/lib.rs",
             "cargo test > /tmp/out.txt 2>&1",
             "echo done >> log.txt",
-            "python3 scripts/generate.py",
             "git checkout -b feat/x",
             "git restore --staged src/lib.rs",
             "git push -u origin feat/x",
             "timeout 30 cargo test",
             "env RUST_LOG=debug cargo run",
             "rg x | tee -a notes.md",
+            "git -C repo --no-pager log --oneline",
+            "gh api repos/a/b/pulls",
+            "curl -s -o /tmp/x.json https://example.com",
+            "cargo build 2>&1 | tail -5",
+            "for f in a b; do cat \"$f\"; done",
+            "find . -name '*.rs' | xargs wc -l",
+            "echo x > /dev/null",
         ] {
             assert!(!may_destroy(command), "{command}");
         }

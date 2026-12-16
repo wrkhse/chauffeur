@@ -10,6 +10,20 @@ use std::path::Path;
 use chauffeur_capability_rules::{Rules, load_dir};
 use chauffeur_core::{Answer, AnswerValue, Engine, Judging, Signal, SignalKind, Step};
 
+/// Shipped rules that code decides alone, tested in shipped_code.rs instead.
+const DECIDED_IN_CODE: &[&str] = &[
+    "cat-to-read",
+    "grep-recursive",
+    "conventional-commits",
+    "hand-rolled-patch",
+    "prefer-cf-over-wrangler",
+    "github-via-browser",
+    "slack-via-browser",
+    "twitter-via-browser",
+    "jira-via-browser",
+    "docs-before-source",
+];
+
 const SEQUENCES: u64 = 60;
 const SIGNALS: usize = 40;
 
@@ -226,6 +240,24 @@ fn engine(folder: &Path, originals: &[String]) -> Engine {
         .collect();
 
     Engine::hosted(vec![Box::new(Judging::new(Rules::new(rules)))]).unwrap()
+}
+
+#[test]
+fn every_shipped_rule_is_compared_or_decided_in_code() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let originals: Vec<String> = load_dir(&root.join("tests/fixtures/json"))
+        .unwrap()
+        .into_iter()
+        .map(|rule| rule.id)
+        .collect();
+
+    for rule in load_dir(&root.join("../../skills/rules")).unwrap() {
+        assert!(
+            originals.contains(&rule.id) != DECIDED_IN_CODE.contains(&rule.id.as_str()),
+            "{} needs exactly one of a JSON original or a place in DECIDED_IN_CODE",
+            rule.id
+        );
+    }
 }
 
 #[test]
