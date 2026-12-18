@@ -412,7 +412,12 @@ pub fn read_job(job: &Path) -> Result<Vec<Trial>, String> {
 
         let audit = folder.join("agent/chauffeur/audit.jsonl");
         let chauffeur = read_audit(&audit).or_else(|| {
-            ran_chauffeur(&folder).then(|| {
+            let setup = trial_setup(&folder);
+            if setup == TrialSetup::Idle && folder.join("agent/chauffeur/state.json").is_file() {
+                return Some(ChauffeurMetrics::default());
+            }
+
+            (setup != TrialSetup::Base).then(|| {
                 eprintln!(
                     "chauffeur-bench: {} is missing; its trial is not scored",
                     audit.display()
@@ -462,27 +467,55 @@ const MAX_AUDIT_BYTES: u64 = 64 * 1024 * 1024;
 /// The most of a trial's Harbor `config.json` that is read.
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
-/// Whether the trial's agent loaded Chauffeur: Harbor's `config.json` for it
-/// gives the agent a `tarball`. Plain OpenCode has none, and neither does a
-/// trial with no config. A config that is there but cannot be read whole and
-/// parsed counts as Chauffeur, so a trial without its audit log is then left
-/// unscored rather than scored blind.
-fn ran_chauffeur(folder: &Path) -> bool {
+/// Capabilities the bench's idle comparison disables. Core safety judging
+/// remains active independently of these capabilities.
+pub const IDLE_DISABLED: &[&str] = &[
+    "skill-exposure",
+    "tool-exposure",
+    "rules",
+    "permission",
+    "model-router",
+];
+
+#[derive(PartialEq, Eq)]
+enum TrialSetup {
+    Base,
+    Chauffeur,
+    Idle,
+}
+
+/// Read the actual trial config, treating unreadable configs as Chauffeur so
+/// missing audit logs are not silently scored.
+fn trial_setup(folder: &Path) -> TrialSetup {
     use std::io::Read as _;
 
     let path = folder.join("config.json");
     if !path.exists() {
-        return false;
+        return TrialSetup::Base;
     }
     let mut bytes = Vec::new();
     let read = std::fs::File::open(&path)
         .and_then(|file| file.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut bytes));
     if read.is_err() || bytes.len() as u64 > MAX_CONFIG_BYTES {
-        return true;
+        return TrialSetup::Chauffeur;
     }
-    serde_json::from_slice::<serde_json::Value>(&bytes).map_or(true, |config| {
-        !config["agent"]["kwargs"]["tarball"].is_null()
-    })
+    let Ok(config) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return TrialSetup::Chauffeur;
+    };
+    let kwargs = &config["agent"]["kwargs"];
+
+    if kwargs["tarball"].is_null() {
+        return TrialSetup::Base;
+    }
+
+    if kwargs["disable"].as_str().is_some_and(|disable| {
+        let disabled: Vec<_> = disable.split(',').map(str::trim).collect();
+        IDLE_DISABLED.iter().all(|id| disabled.contains(id))
+    }) {
+        TrialSetup::Idle
+    } else {
+        TrialSetup::Chauffeur
+    }
 }
 
 /// A trial's Chauffeur metrics, from the first [`MAX_AUDIT_BYTES`] of its

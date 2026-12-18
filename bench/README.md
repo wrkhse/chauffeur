@@ -275,10 +275,12 @@ A variant can leave out one rule or permission contract by `capability/id`:
   (McNemar), cost, agent time and judge time; over every pair, and over the pairs where the left-out
   rule said yes in `full`, the only ones it could have changed.
 
-The `idle` variant disables every capability: the plugin and daemon are loaded and nothing is
-judged. Run it beside `base` to measure what loading Chauffeur costs by itself. It judges
-nothing, so its trials write no audit log and `harbor-report` leaves them out as unscored;
-read its trials' `result.json` for pass rate and agent time.
+The `idle` variant disables the bench's five comparison capabilities. The daemon core's
+irreversible-harm backstop still runs and can judge; it is not a capability and cannot be
+disabled. Run `idle` beside `base` to measure loading Chauffeur plus that backstop.
+Trials where nothing is judged write no audit log; `harbor-report` scores them when
+`agent/chauffeur/state.json` shows the daemon ran. Without that state file, a missing
+audit log leaves the trial unscored, as it does for other Chauffeur variants.
 
 A trial whose judge failed (at least 3 failed calls and a fifth of them) is not scored: Chauffeur ran
 blind in it. The report counts it under "judge failed", and a Harbor run stops after a job where most
