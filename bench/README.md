@@ -88,7 +88,8 @@ finished (their `result.json` has a `finished_at`) instead of running them, so
 a stopped run picks up where it left off; move a job stopped part way out of
 `jobs/` first, since Harbor will not resume it under other options. Variants come from `variants.json`: `base` is plain OpenCode V2,
 the others load Chauffeur from the Linux tarball `harbor/build.sh` writes, with
-their `disable` list and `config` folder. The agent reads `GEMINI_*`, `TYPESAFE_*`,
+their `disable` list and `config` folder. Chauffeur's plugin dependencies install
+during Harbor's agent setup, outside the reported agent execution time. The agent reads `GEMINI_*`, `TYPESAFE_*`,
 `SUBQ_*` and `FASTINO_*` from Harbor's own environment for the judges, so no secret goes
 on a command line; Harbor passes the model's own key. Harbor has no
 `opencode-go` provider, so for those models `harbor-run` passes

@@ -113,6 +113,15 @@ class ChauffeurOpenCode(OpenCodeV2):
             ),
             env=forwarded_env(os.environ, self._extra_env),
         )
+        folder = shlex.quote(self._config_directory.as_posix())
+        await self.exec_as_agent(
+            environment,
+            command=(
+                f"mkdir -p {folder} "
+                f"&& cp {PLUGIN_UPLOAD}/package.json {PLUGIN_UPLOAD}/package-lock.json {folder}/ "
+                f"&& (cd {folder} && {NPM} ci --omit=dev --ignore-scripts --silent --no-audit --no-fund)"
+            ),
+        )
 
     @override
     def _runtime_env(self) -> dict[str, str]:
@@ -131,6 +140,5 @@ class ChauffeurOpenCode(OpenCodeV2):
         return (
             f"{command} && mkdir -p {folder}/plugins "
             f"&& ln -sf {PREFIX}/share/chauffeur/dist/index.mjs {folder}/plugins/chauffeur.js "
-            f"&& cp {PLUGIN_UPLOAD}/package.json {PLUGIN_UPLOAD}/package-lock.json {folder}/ "
-            f"&& (cd {folder} && {NPM} ci --omit=dev --ignore-scripts --silent --no-audit --no-fund)"
+            f"&& cp {PLUGIN_UPLOAD}/package.json {PLUGIN_UPLOAD}/package-lock.json {folder}/"
         )
