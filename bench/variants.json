@@ -12,5 +12,6 @@
   { "id": "top-5", "chauffeur": true, "disable": [], "config": "variants/top-5" },
   { "id": "no-hand-rolled-patch", "chauffeur": true, "disable": ["rules/hand-rolled-patch"] },
   { "id": "no-shell-write-guard", "chauffeur": true, "disable": ["permission/shell-file-write-guard"] },
-  { "id": "no-write-rules", "chauffeur": true, "disable": ["rules/hand-rolled-patch", "permission/shell-file-write-guard"] }
+  { "id": "no-write-rules", "chauffeur": true, "disable": ["rules/hand-rolled-patch", "permission/shell-file-write-guard"] },
+  { "id": "idle", "chauffeur": true, "disable": ["skill-exposure", "tool-exposure", "rules", "permission", "model-router"] }
 ]
