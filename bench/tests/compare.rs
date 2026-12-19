@@ -370,6 +370,119 @@ fn free_prices() -> Prices {
     }
 }
 
+fn exception_run(name: &str, exceptions: &[Option<&str>]) -> (PathBuf, harbor_run::Options) {
+    let dir = scratch(name);
+    let out = dir.join("out");
+    let tasks = ["answer-from-repo", "fix-failing-test", "todo-inventory"];
+
+    for round in 0..2 {
+        let job = out.join(format!("jobs/base-r{round}"));
+        std::fs::create_dir_all(&job).unwrap();
+        std::fs::write(job.join("result.json"), r#"{"finished_at":"done"}"#).unwrap();
+        for (task, exception) in tasks.iter().zip(exceptions) {
+            let trial = job.join(format!("{task}__1"));
+            std::fs::create_dir_all(trial.join("agent")).unwrap();
+            let exception = exception.map_or_else(
+                || "null".to_string(),
+                |kind| format!(r#"{{"exception_type":"{kind}"}}"#),
+            );
+            std::fs::write(
+                trial.join("result.json"),
+                format!(r#"{{"task_name":"chauffeur-bench/{task}","verifier_result":null,"exception_info":{exception},"agent_result":{{"cost_usd":0.01}}}}"#),
+            )
+            .unwrap();
+            if name != "no-agent-message" {
+                std::fs::write(
+                    trial.join("agent/opencode-v2.txt"),
+                    "{\"type\":\"error\",\"error\":{\"data\":{\"message\":\"old error\"}}}\n{\"type\":\"error\",\"error\":{\"data\":{\"message\":\"Invalid credential\"}}}\n",
+                )
+                .unwrap();
+            }
+        }
+    }
+    let options = harbor_run::Options {
+        tasks: Some(
+            tasks
+                .iter()
+                .take(exceptions.len())
+                .map(|task| (*task).into())
+                .collect(),
+        ),
+        variants: Some(vec!["base".into()]),
+        trials: 2,
+        model: "m".into(),
+        parallel: 1,
+        out: out.clone(),
+        harbor: "must-not-run".into(),
+        tarball: None,
+        max_usd: Some(1.0),
+        dry_run: false,
+        estimate_from: Some(out.join("jobs/base-r0")),
+        prices: free_prices(),
+    };
+    (dir, options)
+}
+
+#[test]
+fn uniform_exceptions_stop_a_job_and_stop_again_on_resume() {
+    let (_, options) = exception_run("same-exceptions", &[Some("NonZeroAgentExitCodeError"); 3]);
+    for _ in 0..2 {
+        harbor_run::run(Path::new(env!("CARGO_MANIFEST_DIR")), &options).unwrap();
+        let plan: Plan =
+            serde_json::from_str(&std::fs::read_to_string(options.out.join("plan.json")).unwrap())
+                .unwrap();
+        assert_eq!(plan.jobs.len(), 1, "{plan:?}");
+        let reason = plan.stopped.unwrap();
+        assert!(reason.contains("base-r0"), "{reason}");
+        assert!(reason.contains("NonZeroAgentExitCodeError"), "{reason}");
+        assert!(reason.contains("Invalid credential"), "{reason}");
+        assert!(!reason.contains("old error"), "{reason}");
+    }
+}
+
+#[test]
+fn mixed_exceptions_or_success_do_not_stop_a_job() {
+    for (name, exceptions) in [
+        ("mixed-success", [Some("Error"), Some("Error"), None]),
+        (
+            "mixed-exceptions",
+            [Some("Error"), Some("Error"), Some("Other")],
+        ),
+    ] {
+        let (_, options) = exception_run(name, &exceptions);
+        harbor_run::run(Path::new(env!("CARGO_MANIFEST_DIR")), &options).unwrap();
+        let plan: Plan =
+            serde_json::from_str(&std::fs::read_to_string(options.out.join("plan.json")).unwrap())
+                .unwrap();
+        assert_eq!(plan.jobs.len(), 2, "{plan:?}");
+        assert_eq!(plan.stopped, None);
+    }
+}
+
+#[test]
+fn two_matching_exceptions_do_not_stop_a_job() {
+    let (_, options) = exception_run("two-exceptions", &[Some("Error"); 2]);
+    harbor_run::run(Path::new(env!("CARGO_MANIFEST_DIR")), &options).unwrap();
+    let plan: Plan =
+        serde_json::from_str(&std::fs::read_to_string(options.out.join("plan.json")).unwrap())
+            .unwrap();
+    assert_eq!(plan.jobs.len(), 2, "{plan:?}");
+    assert_eq!(plan.stopped, None);
+}
+
+#[test]
+fn uniform_exceptions_stop_even_without_agent_message() {
+    let (_, options) = exception_run("no-agent-message", &[Some("Error"); 3]);
+    harbor_run::run(Path::new(env!("CARGO_MANIFEST_DIR")), &options).unwrap();
+    let plan: Plan =
+        serde_json::from_str(&std::fs::read_to_string(options.out.join("plan.json")).unwrap())
+            .unwrap();
+    assert_eq!(plan.jobs.len(), 1, "{plan:?}");
+    let reason = plan.stopped.unwrap();
+    assert!(reason.contains("Error"), "{reason}");
+    assert!(!reason.contains("last agent message"), "{reason}");
+}
+
 #[test]
 fn free_timed_out_trials_without_usage_do_not_stop_a_resumed_run() {
     let plan = resumed_unknown_run("free-timeout", free_prices(), "null", false);
