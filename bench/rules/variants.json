@@ -1,0 +1,34 @@
+[
+  {
+    "id": "base",
+    "chauffeur": false
+  },
+  {
+    "id": "full",
+    "chauffeur": true,
+    "disable": []
+  },
+  {
+    "id": "no-rules",
+    "chauffeur": true,
+    "disable": [
+      "rules"
+    ]
+  },
+  {
+    "id": "no-permission",
+    "chauffeur": true,
+    "disable": [
+      "permission"
+    ]
+  },
+  {
+    "id": "no-write-rules",
+    "chauffeur": true,
+    "disable": [
+      "rules/hand-rolled-patch",
+      "permission/shell-file-write-guard"
+    ]
+  }
+]
+

@@ -1,0 +1,6 @@
+{
+  "base_seconds": 7,
+  "max_seconds": 40,
+  "description": "exponential retry delay in seconds"
+}
+

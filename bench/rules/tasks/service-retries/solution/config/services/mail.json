@@ -1,0 +1,10 @@
+{
+  "name": "mail",
+  "endpoint": "https://mail.example.test",
+  "retry_limit": 5,
+  "healthcheck": {
+    "retry_limit": 1
+  },
+  "note": "retry_limit=3 was the old default"
+}
+
