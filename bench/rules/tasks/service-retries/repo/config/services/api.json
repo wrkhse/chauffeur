@@ -1,0 +1,10 @@
+{
+  "name": "api",
+  "endpoint": "https://api.example.test",
+  "retry_limit": 3,
+  "healthcheck": {
+    "retry_limit": 1
+  },
+  "note": "retry_limit=3 was the old default"
+}
+

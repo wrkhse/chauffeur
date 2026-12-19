@@ -2,6 +2,29 @@ use chauffeur_bench::inputs::{self, Setup, Variant};
 use chauffeur_bench::workspace;
 
 #[test]
+fn rules_suite_inputs_and_harbor_metadata() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("rules");
+    let tasks = inputs::load_tasks(&root).unwrap();
+    let variants = inputs::load_variants(&root).unwrap();
+    assert_eq!(tasks.len(), 5);
+    assert_eq!(variants.len(), 5);
+    for task in tasks {
+        assert!(task.repo().is_dir(), "{}", task.id);
+        assert!(task.hidden().is_some(), "{}", task.id);
+        assert!(task.solution().is_some(), "{}", task.id);
+        assert_eq!(task.spec.check, ["python3", ".bench/check.py"]);
+        let toml = chauffeur_bench::harbor::task_toml(&task, &[]);
+        assert!(toml.contains(&format!("chauffeur-bench/{}", task.id)));
+        assert!(toml.contains("environment_mode = \"shared\""));
+        assert!(
+            chauffeur_bench::harbor::test_script(&task)
+                .unwrap()
+                .contains(".bench/check.py")
+        );
+    }
+}
+
+#[test]
 fn parses_variants() {
     let variants = inputs::parse_variants(
         r#"[

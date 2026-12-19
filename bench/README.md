@@ -269,6 +269,35 @@ provider's rate limits allow: throttled runs inflate wall time and retries.
 
 ## Rule ablation
 
+### Separate rules suite
+
+The five tasks under `bench/rules/tasks/` are a separate suite: the default
+`bench/tasks/` set and its previous results are unchanged. The rules root has
+its own variants (`base`, `full`, `no-rules`, `no-permission`, and
+`no-write-rules`) and reuses the Harbor agent via `rules/harbor`.
+
+```sh
+cargo run -q -p chauffeur-bench -- --root bench/rules list
+cargo run -q -p chauffeur-bench -- --root bench/rules verify
+cargo run -q -p chauffeur-bench -- --root bench/rules harbor-run --tasks trace-default-port \
+  --variants full --trials 1 --model MODEL --tarball /absolute/path/to/chauffeur.tar.gz \
+  --max-usd 0.5 --out /absolute/path/to/rules-pilot
+# Use the pilot for --estimate-from when running multiple trials/variants.
+cargo run -q -p chauffeur-bench -- --root bench/rules harbor-run \
+  --variants base,full,no-rules,no-permission,no-write-rules --trials 3 \
+  --model MODEL --tarball /absolute/path/to/chauffeur.tar.gz --max-usd 5 \
+  --estimate-from /absolute/path/to/rules-pilot --out /absolute/path/to/rules-results
+```
+
+The trace tasks invite reading source and config with shell printers
+(`cat-to-read` and `shell-file-read-guard`); the two multi-file edits invite
+in-place or scripted changes (`hand-rolled-patch` and
+`shell-file-write-guard`); and `locate-order-backlog` invites a recursive
+search amid a large vendored reference tree (`grep-recursive`). The graders
+check results, not tool choices; a trigger is possible, not guaranteed.
+The rules are tool-result steers, while the permission guards can deny a
+matching shell command before it runs; inline scripts can go to the judge.
+
 A variant can leave out one rule or permission contract by `capability/id`:
 `{ "id": "no-hand-rolled-patch", "chauffeur": true, "disable": ["rules/hand-rolled-patch"] }`
 (the daemon's `CHAUFFEUR_DISABLE`; a misspelt ID stops it at startup). Run such variants beside

@@ -1,0 +1,5 @@
+// Copyright 2024 Northstar Ltd.
+
+export const name = 'catalog';
+export const archivedNotice = 'Copyright 2024 Northstar Ltd.';
+
