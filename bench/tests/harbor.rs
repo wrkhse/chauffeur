@@ -150,3 +150,82 @@ fn a_job_folder_reads_as_trials() {
     assert!(trials[3].judge_failed());
     let _ = std::fs::remove_dir_all(&job);
 }
+
+#[test]
+fn missing_audit_requires_idle_configuration_and_daemon_state() {
+    let job =
+        std::env::temp_dir().join(format!("chauffeur-bench-idle-audit-{}", std::process::id()));
+    let idle = "skill-exposure,tool-exposure,rules,permission,model-router";
+
+    for (name, disable, state) in [
+        ("idle__1", idle, true),
+        ("dead__2", idle, false),
+        ("full__3", "", true),
+        ("ablation__4", "rules", true),
+        (
+            "partial__5",
+            "skill-exposure,tool-exposure,rules,permission",
+            true,
+        ),
+        (
+            "reordered__6",
+            "model-router, permission, rules,tool-exposure,skill-exposure",
+            true,
+        ),
+        ("judged__7", idle, true),
+    ] {
+        let trial = job.join(name);
+        std::fs::create_dir_all(trial.join("agent/chauffeur")).unwrap();
+        std::fs::write(
+            trial.join("result.json"),
+            format!(r#"{{"task_name":"{name}","verifier_result":{{"rewards":{{"reward":1.0}}}}}}"#),
+        )
+        .unwrap();
+        std::fs::write(
+            trial.join("config.json"),
+            format!(r#"{{"agent":{{"kwargs":{{"tarball":"/chauffeur.tar.gz","disable":"{disable}"}}}}}}"#),
+        )
+        .unwrap();
+        if state {
+            std::fs::write(trial.join("agent/chauffeur/state.json"), "{}").unwrap();
+        }
+    }
+
+    std::fs::write(
+        job.join("judged__7/agent/chauffeur/audit.jsonl"),
+        "{\"trace\":{\"error\":\"judge failed\"}}\n".repeat(3),
+    )
+    .unwrap();
+
+    let trials = harbor::read_job(&job).unwrap();
+    let find = |name: &str| trials.iter().find(|trial| trial.task == name).unwrap();
+
+    assert!(!find("idle__1").judge_failed());
+    assert_eq!(find("idle__1").reward, Some(1.0));
+    assert!(find("dead__2").judge_failed());
+    assert!(find("full__3").judge_failed());
+    assert!(find("ablation__4").judge_failed());
+    assert!(find("partial__5").judge_failed());
+    assert!(!find("reordered__6").judge_failed());
+    assert!(find("judged__7").judge_failed());
+    let _ = std::fs::remove_dir_all(&job);
+}
+
+#[test]
+fn idle_variant_disables_the_bench_idle_capabilities() {
+    let variants = inputs::load_variants(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let idle = variants
+        .iter()
+        .find(|variant| variant.id == "idle")
+        .unwrap();
+    let inputs::Setup::Chauffeur { disable } = &idle.setup else {
+        panic!("idle must load Chauffeur");
+    };
+
+    assert_eq!(disable.len(), harbor::IDLE_DISABLED.len());
+    assert!(
+        harbor::IDLE_DISABLED
+            .iter()
+            .all(|id| disable.iter().any(|entry| entry == id))
+    );
+}
