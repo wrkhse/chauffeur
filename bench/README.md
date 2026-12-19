@@ -86,7 +86,10 @@ variant and round, with each round starting one variant later so a slow hour
 is shared out. Run again into the same `--out`, it reads the jobs Harbor
 finished (their `result.json` has a `finished_at`) instead of running them, so
 a stopped run picks up where it left off; move a job stopped part way out of
-`jobs/` first, since Harbor will not resume it under other options. Variants come from `variants.json`: `base` is plain OpenCode V2,
+`jobs/` first, since Harbor will not resume it under other options. Finished
+jobs are checked again on resume: move a job with a uniform exception out of
+`jobs/` after fixing the underlying problem to run it again.
+Variants come from `variants.json`: `base` is plain OpenCode V2,
 the others load Chauffeur from the Linux tarball `harbor/build.sh` writes, with
 their `disable` list and `config` folder. Chauffeur's plugin dependencies install
 during Harbor's agent setup, outside the reported agent execution time. The agent reads `GEMINI_*`, `TYPESAFE_*`,
@@ -117,6 +120,8 @@ cargo run -q -p chauffeur-bench -- harbor-run --dry-run --variants base,full \
 # The run: --max-usd and, beyond one trial, --estimate-from are required. It
 # stops before a job that would pass the cap, and after a missing trial or a
 # trial with unknown cost, except unknown usage at explicitly all-zero prices.
+# It also stops when at least three trials all have the same exception, or
+# when Chauffeur's judge fails in more than half of a job's trials.
 # Prices (dollars per million tokens) cost trials that reported tokens only.
 cargo run -q -p chauffeur-bench -- harbor-run --variants base,full --trials 3 \
   --model opencode-go/subq-savant-1.4-free --tarball harbor/dist/chauffeur-0.1.0-linux-arm64.tar.gz \

@@ -337,6 +337,18 @@ pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
             .filter_map(|trial| options.prices.cost(&trial.usage))
             .sum();
         spent += cost;
+        if let Some(exception) = common_exception(&trials) {
+            let message = last_agent_message(&folder)
+                .map(|message| format!("; last agent message: {message}"))
+                .unwrap_or_default();
+            let reason = format!(
+                "{name}: all {} trials failed with {exception}{message}; ${spent:.2} known spent",
+                trials.len()
+            );
+            eprintln!("chauffeur-bench: {reason}");
+            plan.stopped = Some(reason);
+            break;
+        }
         if !unknown.is_empty() {
             plan.stopped = Some(format!(
                 "{name}: no cost for {} (no trial, no cost or tokens reported, or a --price-* missing), so the ${cap:.2} cap cannot be held; ${spent:.2} known spent",
@@ -368,6 +380,42 @@ pub fn run(root: &Path, options: &Options) -> Result<PathBuf, String> {
     write_plan(dir, &plan)?;
 
     report(dir, None, options.prices)
+}
+
+fn common_exception(trials: &[Trial]) -> Option<&str> {
+    if trials.len() < 3 {
+        return None;
+    }
+    let exception = trials.first()?.exception.as_deref()?;
+
+    trials
+        .iter()
+        .all(|trial| trial.exception.as_deref() == Some(exception))
+        .then_some(exception)
+}
+
+fn last_agent_message(job: &Path) -> Option<String> {
+    let mut folders: Vec<_> = std::fs::read_dir(job)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| harbor::is_trial(path))
+        .collect();
+    folders.sort();
+
+    folders.into_iter().find_map(|folder| {
+        let text = std::fs::read_to_string(folder.join("agent/opencode-v2.txt")).ok()?;
+        text.lines()
+            .filter_map(|line| {
+                let (_, rest) = line.rsplit_once("\"message\"")?;
+                let (_, value) = rest.split_once(':')?;
+                serde_json::Deserializer::from_str(value.trim())
+                    .into_iter::<String>()
+                    .next()?
+                    .ok()
+            })
+            .next_back()
+    })
 }
 
 /// The plugin's settings a variant may set; OpenCode reads them, the daemon
