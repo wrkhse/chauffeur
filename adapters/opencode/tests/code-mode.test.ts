@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { codeModeNamespaces } from "../src/code-mode.js"
+import { codeModeNamespaces, reachableCodeMode } from "../src/code-mode.js"
 import type { HostTool } from "../src/host.js"
 
 type Tool = { readonly id: string; readonly description: string; readonly options?: { readonly codemode?: boolean; readonly namespace?: string } }
@@ -22,4 +22,16 @@ test("namespaces group every tool not sent directly and rank the request's match
 
   expect(namespaces.map((namespace) => [namespace.name, namespace.size])).toEqual([["browser", 2], ["jira", 1]])
   expect(namespaces[0]?.tools.map((tool) => tool.id)).toEqual(["browser_type", "browser_open"])
+})
+
+test("whole-action denial follows rule precedence and preserves resource-scoped exceptions", () => {
+  const rules = [
+    { action: "browser_*", resource: "*", effect: "deny" as const },
+    { action: "browser_open", resource: "safe", effect: "ask" as const },
+    { action: "jira_*", resource: "*", effect: "deny" as const },
+    { action: "jira_issue", resource: "*", effect: "allow" as const },
+  ]
+
+  expect(reachableCodeMode(catalog, rules).map((tool) => tool.id)).toEqual(["read", "browser_open", "jira_issue", "native_hidden"])
+  expect(reachableCodeMode(catalog, [...rules, { action: "execute", resource: "*", effect: "deny" }])).toEqual([])
 })

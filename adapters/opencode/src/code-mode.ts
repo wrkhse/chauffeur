@@ -1,10 +1,47 @@
 import type { HostTool } from "./host.js"
+import type { Plugin } from "@opencode/plugin/effect"
 import { catalogEntry, TEXT_CODE_POINTS, type CodeModeNamespace } from "./protocol.js"
 import { clip } from "./text.js"
 
 const MAX_NAMESPACES = 64
 
 const MAX_MATCHES = 8
+
+type Rules = NonNullable<Parameters<Plugin.Context["session"]["update"]>[0]["permissions"]>
+
+// Their availability depends on model, flags or subagent depth, which the plugin API does not expose.
+const DYNAMIC_TOOLS = new Set(["websearch", "glob", "grep", "edit", "write", "patch", "subagent"])
+
+/** A conservative subset of the snapshot: exclude whole-action denials and dynamic host tools. */
+export function reachableCodeMode(tools: ReadonlyArray<HostTool>, rules: Rules): HostTool[] {
+  if (denied(rules, "execute")) return []
+
+  return tools.filter((tool) => !DYNAMIC_TOOLS.has(tool.id) && !denied(rules, tool.options?.permission ?? tool.id))
+}
+
+/** Mirror OpenCode's whole-action denial: narrow rules can make other effects reachable. */
+function denied(rules: Rules, action: string): boolean {
+  let effects = new Set(["ask"])
+
+  for (const rule of rules) {
+    if (action === "artifact_publish" && rule.effect === "allow" && rule.action !== action) continue
+
+    if (!matchesAction(rule.action, action)) continue
+
+    if (/^\*+(?: \*)?$/.test(rule.resource)) effects = new Set([rule.effect])
+    else effects.add(rule.effect)
+  }
+
+  return effects.size === 1 && effects.has("deny")
+}
+
+function matchesAction(pattern: string, action: string): boolean {
+  let source = pattern.replaceAll("\\", "/").replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")
+
+  if (source.endsWith(" .*")) source = source.slice(0, -3) + "( .*)?"
+
+  return new RegExp(`^${source}$`, process.platform === "win32" ? "si" : "s").test(action.replaceAll("\\", "/"))
+}
 
 /**
  * The host's Code Mode namespaces: tools the model reaches through `execute`

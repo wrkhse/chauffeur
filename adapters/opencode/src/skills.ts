@@ -47,11 +47,11 @@ export function skillsInContext(context: ReadonlyArray<HistoryMessage>): Set<str
 /** The host's tool that loads a skill by ID. */
 export const SKILL_TOOL = "skill"
 
-const SkillToolInput = Schema.Struct({ name: Schema.String })
+const SkillToolInput = Schema.Union([Schema.Struct({ id: Schema.String }), Schema.Struct({ name: Schema.String })])
 
-/** The skill a completed skill-tool call loaded, named by its `name` input. */
+/** The skill a completed skill-tool call loaded, including legacy `name` inputs. */
 function loaded(input: RecordedInput): ReadonlyArray<string> {
-  return Option.match(Schema.decodeUnknownOption(SkillToolInput)(input), { onNone: () => [], onSome: (value) => [value.name] })
+  return Option.match(Schema.decodeUnknownOption(SkillToolInput)(input), { onNone: () => [], onSome: (value) => ["id" in value ? value.id : value.name] })
 }
 
 /**

@@ -75,7 +75,7 @@ function answer({ need }: Input, context: CallContext, exposure: ExposureControl
       need: clipped,
       user_request: lastUser?.type === "user" ? userText(lastUser.text) : "",
       tools: yield* exposure.candidates(context.sessionID),
-      code_mode: yield* exposure.codeMode(clipped),
+      code_mode: yield* exposure.codeMode(context.sessionID, clipped),
     }), ASK_TIMEOUT)
 
     const parts = yield* Effect.forEach(effects, (effect) => granted(context.sessionID, effect, exposure, texts, present))

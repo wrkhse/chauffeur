@@ -2,7 +2,7 @@ import { type Plugin, Skill } from "@opencode/plugin/effect"
 import type { SessionContext, SessionPrompt } from "@opencode/plugin/effect/session"
 import { Effect, Schema, type Scope } from "effect"
 import { warnClippedSkills } from "./clipped-skills.js"
-import { codeModeNamespaces } from "./code-mode.js"
+import { codeModeNamespaces, reachableCodeMode } from "./code-mode.js"
 import { Daemon } from "./daemon.js"
 import { currentContext, type HistoryMessage, Host, type HostTool, type SessionID } from "./host.js"
 import { hostModel, ref, sameModel } from "./model-router.js"
@@ -40,7 +40,7 @@ export type ExposureControl = {
   readonly candidates: (sessionID: SessionID) => Effect.Effect<CatalogEntry[]>
   readonly reveal: (sessionID: SessionID, names: ReadonlyArray<string>) => Effect.Effect<boolean, unknown>
   /** `agent`'s Code Mode namespaces, each with its best matches for `text`. */
-  readonly codeMode: (text: string) => Effect.Effect<CodeModeNamespace[]>
+  readonly codeMode: (sessionID: SessionID, text: string) => Effect.Effect<CodeModeNamespace[]>
 }
 
 /**
@@ -51,6 +51,7 @@ export type ExposureControl = {
  */
 class RequestTools {
   private readonly byAgent = new Map<string, ReadonlySet<string>>()
+  private readonly bySession = new Map<string, { readonly agent: string; readonly tools: ReadonlySet<string> }>()
   private readonly onDefault = new Set<string>()
   private defaultTools: ReadonlySet<string> | null = null
 
@@ -70,13 +71,20 @@ class RequestTools {
   record(sessionID: string, agent: string, tools: ReadonlySet<string>): void {
     if (!this.byAgent.has(agent) && this.byAgent.size >= MAX_AGENTS) this.byAgent.clear()
 
+    if (!this.bySession.has(sessionID) && this.bySession.size >= MAX_SESSIONS) this.bySession.clear()
+
     this.byAgent.set(agent, tools)
+    this.bySession.set(sessionID, { agent, tools })
 
     if (this.onDefault.has(sessionID)) this.defaultTools = tools
   }
 
   forAgent(agent: string | undefined): ReadonlySet<string> | null {
     return agent === undefined ? this.defaultTools : this.byAgent.get(agent) ?? null
+  }
+
+  forSession(sessionID: string) {
+    return this.bySession.get(sessionID)
   }
 }
 
@@ -159,7 +167,7 @@ export const installExposure = (renewal: RenewalControl = NO_RENEWAL): Effect.Ef
 
       if (firstInContext) yield* mcpSettled.pipe(Effect.provideService(Host, host))
 
-      const codeMode = codeModeNamespaces(yield* host.tool.list(), event.prompt.text)
+      const codeMode = yield* codeModeForSession(host, hidden.requests, event.sessionID, event.prompt.text)
 
       yield* warnClippedSkills(skills)
 
@@ -202,7 +210,7 @@ function control(host: Plugin.Context, hidden: HiddenTools, texts: TextsSource):
         .slice(0, MAX_CATALOG)
         .map((tool) => catalogEntry(tool.id, tool.description, ""))
     }),
-    codeMode: (text) => host.tool.list().pipe(Effect.map((tools) => codeModeNamespaces(tools, text))),
+    codeMode: (sessionID, text) => codeModeForSession(host, hidden.requests, sessionID, text),
     reveal: (sessionID, names) => Effect.gen(function* () {
       const set = yield* hidden.current(sessionID)
 
@@ -228,6 +236,28 @@ function control(host: Plugin.Context, hidden: HiddenTools, texts: TextsSource):
       return true
     }),
   }
+}
+
+/** The hook exposes only direct tools; agent and session rules bound the Code Mode subset. */
+function codeModeForSession(host: Plugin.Context, requests: RequestTools, sessionID: SessionID, text: string): Effect.Effect<CodeModeNamespace[]> {
+  return Effect.gen(function* () {
+    const request = requests.forSession(String(sessionID))
+
+    // Before the first request the selected default agent and execute availability are unknown.
+    if (!request?.tools.has("execute")) return []
+
+    const session = yield* host.session.get({ sessionID })
+
+    if (session.agent !== undefined && session.agent !== request.agent) return []
+
+    const agent = (yield* host.agent.list()).data.find((item) => item.id === request.agent)
+
+    if (!agent) return []
+
+    const tools = reachableCodeMode(yield* host.tool.list(), [...agent.permissions, ...(session.permissions ?? [])])
+
+    return codeModeNamespaces(tools, text)
+  }).pipe(Effect.orElseSucceed(() => []))
 }
 
 /** What applying the engine's effects to one prompt needs. */

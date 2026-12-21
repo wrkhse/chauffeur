@@ -84,7 +84,7 @@ test("a request carries the need, the user's words, hidden tools, and Code Mode,
 
       return true
     }),
-    codeMode: (text) => Effect.succeed([{ name: "safari", size: 3, tools: [{ id: text.slice(0, 5), description: "", bytes: 0 }] }]),
+    codeMode: (_, text) => Effect.succeed([{ name: "safari", size: 3, tools: [{ id: text.slice(0, 5), description: "", bytes: 0 }] }]),
   })
 
   const { tool, ask, close } = await registered(replying(sent, [
@@ -126,13 +126,14 @@ test("a skill already in the context, even one the agent loaded itself, is not s
       { type: "tool", name: ASK_TOOL, state: { status: "completed", input: {}, content: [{ type: "text", text: "…" }], metadata: { "chauffeur.skills": ["linear"] } } },
       { type: "tool", name: "read", state: { status: "running", input: {} } },
       { type: "tool", name: "skill", state: { status: "completed", input: { name: "vitest" }, content: [{ type: "text", text: "…" }], metadata: {} } },
+      { type: "tool", name: "skill", state: { status: "completed", input: { id: "modern" }, content: [{ type: "text", text: "…" }], metadata: {} } },
     ] },
   ]
 
-  const skills = ["deploy", "browser", "gh", "linear", "vitest", "jira-cli"].map((id) => ({ id, content: `Use ${id} well.` }))
+  const skills = ["deploy", "browser", "gh", "linear", "vitest", "modern", "jira-cli"].map((id) => ({ id, content: `Use ${id} well.` }))
 
   const { call, close } = await registered(replying([], [
-    { type: "context", agent_id: sessionID, delivery: "steer", label: "present", skills: ["deploy", "browser", "gh", "linear", "vitest"], text: null },
+    { type: "context", agent_id: sessionID, delivery: "steer", label: "present", skills: ["deploy", "browser", "gh", "linear", "vitest", "modern"], text: null },
     { type: "context", agent_id: sessionID, delivery: "steer", label: "skill jira-cli", skills: ["jira-cli"], text: null },
     { type: "context", agent_id: sessionID, delivery: "steer", label: "again", skills: ["jira-cli"], text: null },
   ]), fakeExposure(), context, skills)
