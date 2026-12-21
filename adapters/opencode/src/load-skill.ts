@@ -50,32 +50,47 @@ export function loadSkill(skills: ReadonlyArray<Skill>, input: Input): Effect.Ef
 }
 
 async function answer(skills: ReadonlyArray<Skill>, input: Input): Promise<string> {
-  if ((!input.id === !input.query) || (input.file !== undefined && !input.id)) {
-    throw new Error("Provide exactly one of id or query; file requires id.")
-  }
+  checkInput(input)
 
   if (input.query) return matches(skills, input.query)
 
-  const skill = skills.find((item) => item.id === input.id)
+  const skill = find(skills, input.id ?? "")
 
-  if (!skill) {
-    throw new Error(`Unknown skill ${input.id}. Similar IDs: ${matches(skills, input.id ?? "")}.`)
-  }
-
-  if (skill.path.startsWith("skill://")) {
-    if (input.file !== undefined || !skill.content) throw new Error("This virtual skill requires the host skill resolver.")
-
-    return renderSkill(skill.id, skill.path, skill.content)
-  }
+  if (skill.path.startsWith("skill://")) return virtualSkill(skill, input.file)
 
   const directory = path.dirname(skill.path)
 
   if (input.file !== undefined) return readText(directory, input.file)
 
+  return listedSkill(skill, directory)
+}
+
+function checkInput(input: Input): void {
+  if (!input.id === !input.query) throw new Error("Provide exactly one of id or query; file requires id.")
+
+  if (input.file !== undefined && !input.id) throw new Error("Provide exactly one of id or query; file requires id.")
+}
+
+function find(skills: ReadonlyArray<Skill>, id: string): Skill {
+  const skill = skills.find((item) => item.id === id)
+
+  if (!skill) throw new Error(`Unknown skill ${id}. Similar IDs: ${matches(skills, id)}.`)
+
+  return skill
+}
+
+function virtualSkill(skill: Skill, file: string | undefined): string {
+  if (file !== undefined || !skill.content) throw new Error("This virtual skill requires the host skill resolver.")
+
+  return renderSkill(skill.id, skill.path, skill.content)
+}
+
+async function listedSkill(skill: Skill, directory: string): Promise<string> {
   const content = skill.content || await readText(directory, path.basename(skill.path))
   const files = await listFiles(directory)
+  const listed = files.map((file) => `<file>${file}</file>`).join("\n")
 
-  return `${renderSkill(skill.id, skill.path, content)}\n\n<skill_files>\n${files.map((file) => `<file>${file}</file>`).join("\n")}\n</skill_files>`
+  return `${renderSkill(skill.id, skill.path, content)}\n\n<skill_files>\n${listed}\n</skill_files>`
 }
 
 function matches(skills: ReadonlyArray<Skill>, query: string): string {
@@ -95,58 +110,73 @@ function matches(skills: ReadonlyArray<Skill>, query: string): string {
 }
 
 async function readText(directory: string, file: string): Promise<string> {
-  if (path.isAbsolute(file) || file.split(/[\\/]/).includes("..")) throw new Error("File must be a relative path inside the skill directory.")
-
-  const root = await realpath(directory)
-  const target = await realpath(path.join(root, file))
-  const relative = path.relative(root, target)
-
-  if (!relative || relative.startsWith(`..${path.sep}`) || relative === ".." || path.isAbsolute(relative)) {
-    throw new Error("File escapes the skill directory.")
-  }
-
+  const target = await inside(directory, file)
   const handle = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW)
 
   try {
-    const info = await handle.stat()
-
-    if (!info.isFile() || info.size > MAX_BYTES) throw new Error("File must be a regular text file within the size limit.")
-
-    const bytes = Buffer.alloc(MAX_BYTES + 1)
-    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0)
-
-    if (bytesRead > MAX_BYTES || bytes.subarray(0, bytesRead).includes(0)) throw new Error("File must be text within the size limit.")
-
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, bytesRead))
+    return await readBounded(handle)
   } finally {
     await handle.close()
   }
 }
 
+async function inside(directory: string, file: string): Promise<string> {
+  if (path.isAbsolute(file) || file.split(/[\\/]/).includes("..")) throw new Error("File must be a relative path inside the skill directory.")
+
+  const root = await realpath(directory)
+  const target = await realpath(path.join(root, file))
+
+  if (escapes(path.relative(root, target))) throw new Error("File escapes the skill directory.")
+
+  return target
+}
+
+function escapes(relative: string): boolean {
+  return !relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
+}
+
+async function readBounded(handle: Awaited<ReturnType<typeof open>>): Promise<string> {
+  const info = await handle.stat()
+
+  if (!info.isFile() || info.size > MAX_BYTES) throw new Error("File must be a regular text file within the size limit.")
+
+  const bytes = Buffer.alloc(MAX_BYTES + 1)
+  const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0)
+
+  if (bytesRead > MAX_BYTES || bytes.subarray(0, bytesRead).includes(0)) throw new Error("File must be text within the size limit.")
+
+  return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, bytesRead))
+}
+
 async function listFiles(root: string): Promise<string[]> {
   const pending = [""]
-  const files: string[] = []
-  let visited = 0
+  const walk: Walk = { files: [], visited: 0 }
 
-  while (pending.length && files.length < MAX_FILES && visited < MAX_ENTRIES) {
-    const directory = pending.shift()
+  while (pending.length > 0 && !full(walk)) {
+    const directory = pending.shift() ?? ""
 
-    if (directory === undefined) break
+    for await (const entry of await opendir(path.join(root, directory))) {
+      visit(walk, pending, directory, entry)
 
-    const entries = await opendir(path.join(root, directory))
-
-    for await (const entry of entries) {
-      visited += 1
-      const relative = path.join(directory, entry.name)
-
-      if (entry.isDirectory()) pending.push(relative)
-      else if (entry.isFile() && entry.name !== "SKILL.md") files.push(relative)
-
-      if (files.length >= MAX_FILES || visited >= MAX_ENTRIES) break
+      if (full(walk)) break
     }
   }
 
-  return files.sort()
+  return walk.files.sort()
+}
+
+type Walk = { files: string[]; visited: number }
+
+function full(walk: Walk): boolean {
+  return walk.files.length >= MAX_FILES || walk.visited >= MAX_ENTRIES
+}
+
+function visit(walk: Walk, pending: string[], directory: string, entry: { name: string; isDirectory(): boolean; isFile(): boolean }): void {
+  walk.visited += 1
+  const relative = path.join(directory, entry.name)
+
+  if (entry.isDirectory()) pending.push(relative)
+  else if (entry.isFile() && entry.name !== "SKILL.md") walk.files.push(relative)
 }
 
 /** Install the direct tool; the caller owns the host-skills gate. */
