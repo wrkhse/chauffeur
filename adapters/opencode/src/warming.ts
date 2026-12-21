@@ -12,20 +12,19 @@ const MAX_SESSIONS = 256
 /** How long one warming request may take before it counts as failed. */
 const WARM_TIMEOUT: Duration.Input = "2 minutes"
 
-/** What OpenCode answers a warming request with. */
-export type WarmingReply = Effect.Success<ReturnType<Plugin.Context["session"]["generate"]>>
-
 /** A warming reply's cache usage, which OpenCode reports beside its text. */
 const CacheUsage = Schema.Struct({ tokens: Schema.Struct({ cache: Schema.Struct({ read: Schema.Number, write: Schema.Number }) }) })
 
 const reportsCache = Schema.is(CacheUsage)
+
+type CacheReply = { readonly tokens?: { readonly cache?: { readonly read: number; readonly write: number } } }
 
 /**
  * A warming request that wrote more of the cache than it read rebuilt it
  * instead of keeping it: its prompt differs from the session's own, so the
  * next one would pay the same again. A reply without cache usage is no miss.
  */
-export function missedCache(reply: WarmingReply): boolean {
+export function missedCache(reply: CacheReply): boolean {
   return reportsCache(reply) && reply.tokens.cache.read < reply.tokens.cache.write
 }
 

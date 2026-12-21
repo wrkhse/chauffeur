@@ -35,7 +35,7 @@ export function skillsInContext(context: ReadonlyArray<HistoryMessage>): Set<str
       case "assistant": return message.content.flatMap((part): ReadonlyArray<string> => {
         if (part.type !== "tool") return []
 
-        if (part.name === SKILL_TOOL) return part.state.status === "completed" ? loaded(part.state.input) : []
+        if (part.name === SKILL_TOOL || part.name === LOAD_SKILL_TOOL) return part.state.status === "completed" ? loaded(part.state.input, part.name) : []
 
         return "metadata" in part.state ? recorded(part.state.metadata) : []
       })
@@ -47,11 +47,23 @@ export function skillsInContext(context: ReadonlyArray<HistoryMessage>): Set<str
 /** The host's tool that loads a skill by ID. */
 export const SKILL_TOOL = "skill"
 
-const SkillToolInput = Schema.Union([Schema.Struct({ id: Schema.String }), Schema.Struct({ name: Schema.String })])
+/** Chauffeur's direct skill tool. */
+export const LOAD_SKILL_TOOL = "load_skill"
 
-/** The skill a completed skill-tool call loaded, including legacy `name` inputs. */
-function loaded(input: RecordedInput): ReadonlyArray<string> {
-  return Option.match(Schema.decodeUnknownOption(SkillToolInput)(input), { onNone: () => [], onSome: (value) => ["id" in value ? value.id : value.name] })
+const SkillToolInput = Schema.Struct({ id: Schema.optional(Schema.String), name: Schema.optional(Schema.String), file: Schema.optional(Schema.String) })
+
+/** A file lookup does not load the skill's instructions. */
+function loaded(input: RecordedInput, tool: string): ReadonlyArray<string> {
+  return Option.match(Schema.decodeUnknownOption(SkillToolInput)(input), {
+    onNone: () => [],
+    onSome: (value) => {
+      if (tool === LOAD_SKILL_TOOL && value.file !== undefined) return []
+
+      const id = value.id ?? (tool === SKILL_TOOL ? value.name : undefined)
+
+      return id ? [id] : []
+    },
+  })
 }
 
 /**
@@ -98,7 +110,7 @@ export function renderContext(effect: ContextEffect): Effect.Effect<{ text: stri
 
     const parts = [
       ...(effect.text ? [effect.text] : []),
-      ...skills.map((skill) => `<skill_content name="${skill.id}">\n# Skill: ${skill.id}\n\n${skill.content}${baseDirectory(skill.path, skill.content)}\n</skill_content>`),
+      ...skills.map((skill) => renderSkill(skill.id, skill.path, skill.content)),
     ]
 
     return { text: parts.join("\n\n"), skills: skills.map((skill) => skill.id) }
@@ -107,35 +119,20 @@ export function renderContext(effect: ContextEffect): Effect.Effect<{ text: stri
 
 const BASE_DIRECTORY = "Base directory for this skill:"
 
+/** Render the skill in the same message form as OpenCode. */
+export function renderSkill(id: string, path: string | undefined, content: string): string {
+  return `<skill_content name="${id}">\n# Skill: ${id}\n\n${content}${baseDirectory(path, content)}\n</skill_content>`
+}
+
 /**
  * Where a skill's relative paths start, as OpenCode states it when it loads a
  * skill itself; without it the agent cannot find the skill's scripts or
  * references. Nothing when the body already says, as a remote skill's does.
  */
 function baseDirectory(path: string | undefined, content: string): string {
-  if (!path?.startsWith("/") || content.includes(BASE_DIRECTORY)) return ""
+  if ((!path?.startsWith("/") && !path?.startsWith("skill://")) || content.includes(BASE_DIRECTORY)) return ""
 
   const directory = path.endsWith("/SKILL.md") ? path.slice(0, -"/SKILL.md".length) : path
 
   return `\n\n${BASE_DIRECTORY} ${directory}\nRelative paths in this skill (e.g., scripts/, references/) are relative to this base directory.`
 }
-
-/**
- * Keep the host's `skill` tool but leave its skill list out of each request:
- * OpenCode lists only skills it may invoke on its own, and its skill tool
- * loads any skill by ID. Chauffeur names the few that fit a request; the agent
- * loads one. Registered after the transforms that add skills, so theirs are
- * left out too; the mark lives only in this plugin, so disabling Chauffeur
- * restores the list.
- */
-export const hideSkillList = Effect.gen(function* () {
-  const host = yield* Host
-
-  yield* host.skill.transform((editor) => {
-    for (const skill of editor.list()) {
-      editor.update(String(skill.id), (info) => {
-        info.autoinvoke = false
-      })
-    }
-  })
-})

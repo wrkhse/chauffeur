@@ -13,7 +13,7 @@ import { NO_RENEWAL, type RenewalControl } from "./renewal.js"
 import { Texts, type TextsSource } from "./texts.js"
 import { TODO_TOOL } from "./todo-data.js"
 import { catalogEntry, signal, TEXT_CODE_POINTS, type CatalogEntry, type CodeModeNamespace, type ContextEffect, type HostEffect, type ModelRef } from "./protocol.js"
-import { SKILL_TOOL, skillsInContext } from "./skills.js"
+import { hostLoadsSkills, LOAD_SKILL_TOOL, SKILL_TOOL, skillsInContext } from "./skills.js"
 import { clip, isIntegrationMessage, userText } from "./text.js"
 
 const MAX_SESSIONS = 256
@@ -120,7 +120,7 @@ class HiddenTools {
  * unneeded for the context, bringing them back when the engine says so.
  * Everything is derived from session history, so a restart loses nothing.
  */
-export const installExposure = (renewal: RenewalControl = NO_RENEWAL): Effect.Effect<ExposureControl, never, Host | Daemon | Texts | Scope.Scope> => Effect.gen(function* () {
+export const installExposure = (renewal: RenewalControl = NO_RENEWAL, env: Record<string, string | undefined> = process.env): Effect.Effect<ExposureControl, never, Host | Daemon | Texts | Scope.Scope> => Effect.gen(function* () {
   const host = yield* Host
   const daemon = yield* Daemon
   const texts = yield* Texts
@@ -128,6 +128,8 @@ export const installExposure = (renewal: RenewalControl = NO_RENEWAL): Effect.Ef
 
   // Only named tools are removed, so a tool the engine never judged stays.
   const hide = (event: SessionContext) => hidden.current(event.sessionID).pipe(Effect.map((set) => {
+    if (!hostLoadsSkills(env)) delete event.tools[SKILL_TOOL]
+
     for (const name of set ?? []) delete event.tools[name]
   }))
 
@@ -206,7 +208,7 @@ function control(host: Plugin.Context, hidden: HiddenTools, texts: TextsSource):
       if (set === null) return []
 
       return (yield* host.tool.list())
-        .filter((tool) => set.has(tool.id) && tool.id !== SKILL_TOOL && tool.options?.codemode !== true)
+        .filter((tool) => set.has(tool.id) && tool.id !== SKILL_TOOL && tool.id !== LOAD_SKILL_TOOL && tool.options?.codemode !== true)
         .slice(0, MAX_CATALOG)
         .map((tool) => catalogEntry(tool.id, tool.description, ""))
     }),
@@ -424,7 +426,7 @@ function toolsToJudge(host: Plugin.Context, firstInContext: boolean, hidden: Hid
  */
 function catalog(tools: ReadonlyArray<HostTool>, inRequests: ReadonlySet<string> | null): HostTool[] {
   return tools
-    .filter((tool) => tool.id !== ASK_TOOL && tool.id !== TODO_TOOL && tool.id !== SKILL_TOOL)
+    .filter((tool) => tool.id !== ASK_TOOL && tool.id !== TODO_TOOL && tool.id !== SKILL_TOOL && tool.id !== LOAD_SKILL_TOOL)
     .filter((tool) => (inRequests ? inRequests.has(tool.id) : tool.options?.codemode !== true))
     .slice(0, MAX_CATALOG)
 }

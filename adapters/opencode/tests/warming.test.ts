@@ -208,7 +208,7 @@ test("a reply misses the cache when it wrote more than it read; one without usag
 
   expect(missedCache(reply(1_217, 447_352))).toBe(true)
   expect(missedCache(reply(13_007, 44))).toBe(false)
-  expect(missedCache({ text: "OK" })).toBe(false)
+  expect(missedCache({})).toBe(false)
 })
 
 test("prices come from the tier the prompt reaches, in millionths of a dollar", () => {
