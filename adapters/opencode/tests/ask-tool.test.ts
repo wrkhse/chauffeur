@@ -17,8 +17,8 @@ test("the host keeps its skill list when skill exposure is off or kept on reques
   expect(hostLoadsSkills({ CHAUFFEUR_HOST_SKILLS: "keep" })).toBe(true)
 })
 
-test("an empty answer points at the skill tool", () => {
-  expect(nothingFound(SHIPPED_TEXTS)).toContain("load it with the skill tool")
+test("an empty answer points at load_skill", () => {
+  expect(nothingFound(SHIPPED_TEXTS)).toContain("load_skill")
 })
 
 /** The host has decoded the call's input by the time `execute` runs. */
@@ -126,22 +126,25 @@ test("a skill already in the context, even one the agent loaded itself, is not s
       { type: "tool", name: ASK_TOOL, state: { status: "completed", input: {}, content: [{ type: "text", text: "…" }], metadata: { "chauffeur.skills": ["linear"] } } },
       { type: "tool", name: "read", state: { status: "running", input: {} } },
       { type: "tool", name: "skill", state: { status: "completed", input: { name: "vitest" }, content: [{ type: "text", text: "…" }], metadata: {} } },
-      { type: "tool", name: "skill", state: { status: "completed", input: { id: "modern" }, content: [{ type: "text", text: "…" }], metadata: {} } },
+      { type: "tool", name: "skill", state: { status: "completed", input: { id: "legacy-id" }, content: [{ type: "text", text: "…" }], metadata: {} } },
+      { type: "tool", name: "load_skill", state: { status: "completed", input: { id: "typescript" }, content: [{ type: "text", text: "…" }], metadata: {} } },
+      { type: "tool", name: "load_skill", state: { status: "completed", input: { id: "file-only", file: "guide.md" }, content: [{ type: "text", text: "…" }], metadata: {} } },
     ] },
   ]
 
-  const skills = ["deploy", "browser", "gh", "linear", "vitest", "modern", "jira-cli"].map((id) => ({ id, content: `Use ${id} well.` }))
+  const skills = ["deploy", "browser", "gh", "linear", "vitest", "legacy-id", "typescript", "file-only", "jira-cli"].map((id) => ({ id, content: `Use ${id} well.` }))
 
   const { call, close } = await registered(replying([], [
-    { type: "context", agent_id: sessionID, delivery: "steer", label: "present", skills: ["deploy", "browser", "gh", "linear", "vitest", "modern"], text: null },
+    { type: "context", agent_id: sessionID, delivery: "steer", label: "present", skills: ["deploy", "browser", "gh", "linear", "vitest", "legacy-id", "typescript"], text: null },
+    { type: "context", agent_id: sessionID, delivery: "steer", label: "file-only", skills: ["file-only"], text: null },
     { type: "context", agent_id: sessionID, delivery: "steer", label: "skill jira-cli", skills: ["jira-cli"], text: null },
     { type: "context", agent_id: sessionID, delivery: "steer", label: "again", skills: ["jira-cli"], text: null },
   ]), fakeExposure(), context, skills)
 
   const result = await call({ need: "file an issue" })
 
-  expect(result.content.match(/<skill_content name="([^"]+)"/g)).toEqual(['<skill_content name="jira-cli"'])
-  expect(result.metadata).toEqual({ "chauffeur.skills": ["jira-cli"] })
+  expect(result.content.match(/<skill_content name="([^"]+)"/g)).toEqual(['<skill_content name="file-only"', '<skill_content name="jira-cli"'])
+  expect(result.metadata).toEqual({ "chauffeur.skills": ["file-only", "jira-cli"] })
 
   await close()
 })
@@ -159,7 +162,7 @@ test("the closest matches are named only when nothing is handed over", async () 
   const named = await nothing.ask({ need: "file an issue" })
 
   expect(named).toStartWith("Nothing Chauffeur has clearly fits. The closest were the jira-cli skill, the safari Code Mode tools;")
-  expect(named).toContain("nothing restricts them")
+  expect(named).toContain("Your listed tools are available as usual")
   expect(await something.ask({ need: "file an issue" })).not.toContain("closest")
   await nothing.close()
   await something.close()
@@ -170,8 +173,8 @@ test("nothing granted, a failed reveal, or a daemon failure still replies", asyn
   const unrevealed = await registered(replying([], [{ type: "tools", agent_id: sessionID, hide: [], reveal: ["browser_open"] }]), fakeExposure())
   const down = await registered({ skills: noSkills, rulebooks: noRulebooks, texts: shippedTexts, signal: () => Effect.fail(new DaemonError({ message: "daemon down" })) }, fakeExposure())
 
-  expect(await nothing.ask({ need: "a time machine" })).toContain("nothing restricts them")
-  expect(await unrevealed.ask({ need: "a browser" })).toContain("nothing restricts them")
+  expect(await nothing.ask({ need: "a time machine" })).toContain("Your listed tools are available as usual")
+  expect(await unrevealed.ask({ need: "a browser" })).toContain("Your listed tools are available as usual")
   expect(await down.ask({ need: "a browser" })).toContain("could not answer")
 
   await Promise.all([nothing.close(), unrevealed.close(), down.close()])

@@ -1,9 +1,35 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
 import { installExposure } from "../src/exposure.js"
+import { NO_RENEWAL } from "../src/renewal.js"
 import { fakeHost, Hooks, install, noDaemon, sessionID as session } from "./support.js"
 
 const browser = { id: "browser_open", description: "Open a browser tab" }
+
+test("host skill is hidden from model requests unless host skills are kept", async () => {
+  for (const [env, visible] of [[{}, false], [{ CHAUFFEUR_HOST_SKILLS: "keep" }, true]] as const) {
+    const hooks = new Hooks()
+
+    const host = fakeHost({
+      session: { hook: hooks.register },
+      storage: { get: () => Effect.succeed([]) },
+    })
+
+    const plugin = await install(installExposure(NO_RENEWAL, env), host, noDaemon)
+
+    try {
+      for (const name of ["context", "generate", "compaction"]) {
+        const request = { sessionID: "ses_test", agent: "default", tools: { skill: { description: "skill" }, load_skill: { description: "loader" } } }
+
+        await hooks.emit(name, request)
+        expect("skill" in request.tools).toBe(visible)
+        expect(request.tools.load_skill).toBeDefined()
+      }
+    } finally {
+      await plugin.close()
+    }
+  }
+})
 
 test("a recorded mid-turn reveal survives adapter restart and reaches the next tool snapshot", async () => {
   const sessionID = "ses_recovery"

@@ -196,11 +196,7 @@ fn the_list_is_delivered_with_the_prompt_and_attaches_nothing() {
     assert!(skills.is_empty());
     assert!(attached(&step).is_empty());
     assert_eq!(label, "skill suggestions: github, jira-cli");
-    assert!(
-        text.as_deref()
-            .unwrap()
-            .contains("load it with the skill tool")
-    );
+    assert!(text.as_deref().unwrap().contains("load_skill"));
 }
 
 #[test]

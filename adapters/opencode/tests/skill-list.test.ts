@@ -1,39 +1,52 @@
 import { expect, test } from "bun:test"
-import { type Plugin, Skill } from "@opencode/plugin/effect"
-import { Effect, Schema } from "effect"
-import { hideSkillList } from "../src/skills.js"
+import { Effect } from "effect"
+import { installSkillAccess } from "../src/load-skill.js"
 import { fakeHost, install, noDaemon } from "./support.js"
 
-type Editor = Parameters<Parameters<Plugin.Context["skill"]["transform"]>[0]>[0]
+type Agent = { id: string; permissions: Array<{ action: string; resource: string; effect: string }> }
 
-test("the host's skill list leaves out every skill, which its skill tool still loads", async () => {
-  const catalog = new Map(["deploy", "vitest"].map((id) => [id, Schema.decodeUnknownSync(Skill.Info)({ id, name: id, content: `Use ${id}.`, path: `/skills/${id}/SKILL.md` })]))
+type Editor = { list: () => Agent[]; update: (id: string, edit: (agent: Agent) => void) => void }
 
-  const editor = {
-    get: (id: string) => catalog.get(id),
-    add: (skill: Skill.Info) => { catalog.set(String(skill.id), skill) },
-    list: () => [...catalog.values()],
-    remove: (id: string) => { catalog.delete(id) },
-    update: (id: string, edit: (info: Skill.Info) => void) => {
-      const skill = catalog.get(id)
+test("skill access registers the direct tool and ordered rules for existing agents", async () => {
+  const agents: Agent[] = [{ id: "one", permissions: [] }, { id: "two", permissions: [] }]
+  const names: string[] = []
 
-      if (skill) edit(skill)
-    },
-  }
+  const host = fakeHost({
+    agent: { transform: (transform: (editor: Editor) => void) => Effect.sync(() => {
+      transform({ list: () => agents, update: (id, edit) => {
+        const agent = agents.find((item) => item.id === id)
 
-  const host = fakeHost({ skill: {
-    transform: (transform: (editor: Editor) => void) => Effect.sync(() => {
-      transform(editor)
+        if (agent) edit(agent)
+      } })
 
       return { dispose: Effect.void }
-    }),
-  } })
+    }) },
+    tool: { transform: (transform: (editor: { add: (tool: { name: string }) => void }) => void) => Effect.sync(() => {
+      transform({ add: (tool) => { names.push(tool.name) } })
 
-  const plugin = await install(hideSkillList, host, noDaemon)
+      return { dispose: Effect.void }
+    }) },
+  })
+
+  const plugin = await install(installSkillAccess({}), host, noDaemon)
 
   try {
-    expect([...catalog.values()].map((skill) => [String(skill.id), skill.autoinvoke])).toEqual([["deploy", false], ["vitest", false]])
+    expect(names).toEqual(["load_skill"])
+    expect(agents.map((agent) => agent.permissions)).toEqual(agents.map(() => [
+      { action: "skill", resource: "*", effect: "deny" },
+      { action: "skill", resource: "*:*", effect: "allow" },
+    ]))
   } finally {
+    await plugin.close()
+  }
+})
+
+test("keeping host skills skips the loader and permission transforms", async () => {
+  const host = fakeHost({})
+
+  for (const env of [{ CHAUFFEUR_HOST_SKILLS: "keep" }, { CHAUFFEUR_DISABLE: "skill-exposure" }]) {
+    const plugin = await install(installSkillAccess(env), host, noDaemon)
+
     await plugin.close()
   }
 })

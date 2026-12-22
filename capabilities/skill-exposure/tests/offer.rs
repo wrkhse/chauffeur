@@ -112,7 +112,7 @@ fn a_prompt_lists_the_closest_three_with_their_descriptions_and_attaches_none() 
 
     assert_eq!(delivery, Delivery::Prompt);
     assert!(skills.is_empty());
-    assert!(text.contains("load it with the skill tool"), "{text}");
+    assert!(text.contains("load_skill"), "{text}");
     let lines: Vec<&str> = text.lines().filter(|line| line.starts_with("- ")).collect();
     assert_eq!(
         lines,
