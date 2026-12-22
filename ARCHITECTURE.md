@@ -182,7 +182,7 @@ settles the judge, so a verdict is always acted on. The design and migration
 are in `docs/plans/judge.md`.
 
 - **Hosted judges:** Google's Gemini Decision 2 is the default; Jev (TypeSafe
-  AI), SubQ Snap and GLiDE are optional. `judge.json`'s `system_one` registers
+  AI), SubQ Snap, GLiDE and OpenCode Go's decision models are optional. `judge.json`'s `system_one` registers
   each model (format, endpoint, model, the variable holding its key) and the
   `order` they are tried in: each next model answers only when the one before
   fails, and only the models chosen need their keys. The shared HTTP client
@@ -1086,6 +1086,7 @@ compiled in and need a rebuild.
 | `TYPESAFE_API_KEY`        | required while Jev is in `order` or `escalate.to`               |
 | `SUBQ_API_KEY`            | required while SubQ is in `order` or `escalate.to`              |
 | `FASTINO_API_KEY`         | required while GLiDE is in `order` or `escalate.to`             |
+| `OPENCODE_API_KEY`        | required while a `go-*` model is in `order` or `escalate.to`    |
 | `CHAUFFEUR_JUDGE`, `_FALLBACK` | deprecated; override `system_one.order` (the first model, then its fallback) |
 | `CHAUFFEUR_JUDGE_ESCALATE`, `_ESCALATE_BELOW`, `_REVIEW` | deprecated; override `system_one.escalate` (`none` clears it) |
 | `CHAUFFEUR_CONFIG_DIR`    | `~/.config/chauffeur`                                        |

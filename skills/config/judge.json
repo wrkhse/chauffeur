@@ -32,6 +32,30 @@
         "key": {
           "env": "FASTINO_API_KEY"
         }
+      },
+      "go-gemini": {
+        "format": "systemone",
+        "endpoint": "https://opencode.ai/inference/go/systemone",
+        "model": "gemini-decision-2",
+        "key": {
+          "env": "OPENCODE_API_KEY"
+        }
+      },
+      "go-jev": {
+        "format": "systemone",
+        "endpoint": "https://opencode.ai/inference/go/systemone",
+        "model": "jev-1.16",
+        "key": {
+          "env": "OPENCODE_API_KEY"
+        }
+      },
+      "go-luna": {
+        "format": "systemone",
+        "endpoint": "https://opencode.ai/inference/go/systemone",
+        "model": "gpt-6-luna-decision",
+        "key": {
+          "env": "OPENCODE_API_KEY"
+        }
       }
     },
     "order": [

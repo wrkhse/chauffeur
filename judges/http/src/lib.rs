@@ -173,6 +173,9 @@ fn error_type(bytes: &[u8]) -> String {
         "PERMISSION_DENIED",
         "RESOURCE_EXHAUSTED",
         "UNAVAILABLE",
+        // OpenCode's, in `{"error": {"type": ...}}`.
+        "authentication_error",
+        "EntitlementError",
     ];
 
     let body = serde_json::from_slice::<Value>(bytes).ok();
@@ -183,6 +186,7 @@ fn error_type(bytes: &[u8]) -> String {
                 .and_then(|detail| detail.get("error_type"))
                 .or_else(|| body.get("error_type"))
                 .or_else(|| body.get("error").and_then(|error| error.get("status")))
+                .or_else(|| body.get("error").and_then(|error| error.get("type")))
                 .and_then(Value::as_str)
         })
         .filter(|reason| KNOWN.contains(reason));
@@ -438,5 +442,15 @@ mod tests {
         let body = br#"{"error":{"code":429,"message":"quota for user text","status":"RESOURCE_EXHAUSTED"}}"#;
         assert_eq!(error_type(body), ": RESOURCE_EXHAUSTED");
         assert_eq!(error_type(br#"{"error":{"status":"the judged text"}}"#), "");
+    }
+
+    #[test]
+    fn opencode_go_says_a_bad_key_from_a_missing_subscription() {
+        let bad_key =
+            br#"{"error":{"type":"authentication_error","message":"Invalid credential"}}"#;
+        assert_eq!(error_type(bad_key), ": authentication_error");
+        let no_plan = br#"{"type":"error","error":{"type":"EntitlementError","message":"OpenCode Go subscription required."}}"#;
+        assert_eq!(error_type(no_plan), ": EntitlementError");
+        assert_eq!(error_type(br#"{"error":{"type":"the judged text"}}"#), "");
     }
 }

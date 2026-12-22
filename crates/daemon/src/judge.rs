@@ -683,6 +683,29 @@ mod tests {
     }
 
     #[test]
+    fn opencode_go_models_share_one_key_and_fall_back_to_google() {
+        let mut file = shipped();
+        file.order = vec!["go-gemini".into(), "gemini".into()];
+        let both = keys(&["OPENCODE_API_KEY", "GEMINI_API_KEY"]);
+        let config = JudgeConfig::from_file(&file, &both, None).unwrap();
+        assert_eq!(names(&config), ["go-gemini", "gemini"]);
+        let Provider::Http {
+            format,
+            config: http,
+            ..
+        } = &config.order[0]
+        else {
+            panic!("expected an HTTP judge")
+        };
+        assert_eq!(*format, Format::Systemone);
+        assert_eq!(http.base_url, "https://opencode.ai/inference/go/systemone");
+        assert_eq!(http.model, "gemini-decision-2");
+
+        file.order = vec!["go-jev".into(), "go-luna".into()];
+        assert!(JudgeConfig::from_file(&file, &keys(&["OPENCODE_API_KEY"]), None).is_ok());
+    }
+
+    #[test]
     fn order_falls_back_in_turn_and_rejects_unknown_repeated_or_no_models() {
         let mut file = shipped();
         file.order = vec!["jev".into(), "subq".into(), "glide".into()];
@@ -697,7 +720,7 @@ mod tests {
             (vec!["jev".into(), "jev".into()], "twice"),
             (
                 vec!["typo".into()],
-                "typo is not in models (gemini, glide, jev, subq)",
+                "typo is not in models (gemini, glide, go-gemini, go-jev, go-luna, jev, subq)",
             ),
         ] {
             file.order = order;
