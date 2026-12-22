@@ -33,6 +33,7 @@ pub struct HttpConfig {
 pub struct HttpClient {
     glide: bool,
     gemini: bool,
+    plain_ids: bool,
     name: String,
     http: reqwest::blocking::Client,
     endpoint: String,
@@ -53,6 +54,7 @@ impl HttpClient {
         Ok(Self {
             glide: false,
             gemini: false,
+            plain_ids: false,
             name,
             http,
             endpoint: format!("{}/v1/systemone", config.base_url.trim_end_matches('/')),
@@ -78,6 +80,15 @@ impl HttpClient {
         let mut client = Self::new("gemini", config)?;
         client.gemini = true;
         client.endpoint = format!("{base_url}/v1beta/decisions");
+        Ok(client)
+    }
+
+    /// OpenCode's `/v1/systemone`, which serves several providers' models. Its
+    /// Gemini ones refuse the question IDs Google does, so they are sent as
+    /// `q0`, `q1`, … and named back.
+    pub fn new_opencode(config: HttpConfig) -> Result<Self, String> {
+        let mut client = Self::new("opencode", config)?;
+        client.plain_ids = true;
         Ok(client)
     }
 
@@ -176,6 +187,7 @@ fn error_type(bytes: &[u8]) -> String {
         // OpenCode's, in `{"error": {"type": ...}}`.
         "authentication_error",
         "EntitlementError",
+        "invalid_request_error",
     ];
 
     let body = serde_json::from_slice::<Value>(bytes).ok();
@@ -253,6 +265,9 @@ impl HttpClient {
         let result = if self.gemini {
             self.call(&gemini_body(&body, questions), timeout)
                 .map(|answers| named_back(answers, questions))
+        } else if self.plain_ids {
+            self.call(&opencode_body(&body, questions), timeout)
+                .map(|answers| named_back(answers, questions))
         } else {
             self.call(&body, timeout)
         }
@@ -275,13 +290,20 @@ impl HttpClient {
 
 /// The Decisions API's body: `input` for `state`, and each question renamed `q{index}`.
 fn gemini_body(body: &Value, questions: &[Question]) -> Value {
-    let renamed: Map<String, Value> = questions
+    json!({ "model": body["model"], "input": body["state"], "questions": renamed(body, questions) })
+}
+
+/// The `/v1/systemone` body with each question renamed `q{index}`.
+fn opencode_body(body: &Value, questions: &[Question]) -> Value {
+    json!({ "model": body["model"], "state": body["state"], "questions": renamed(body, questions) })
+}
+
+fn renamed(body: &Value, questions: &[Question]) -> Map<String, Value> {
+    questions
         .iter()
         .enumerate()
         .map(|(index, question)| (format!("q{index}"), body["questions"][&question.id].clone()))
-        .collect();
-
-    json!({ "model": body["model"], "input": body["state"], "questions": renamed })
+        .collect()
 }
 
 /// Give each `q{index}` answer its question's own ID; unknown IDs stay as sent,
@@ -435,6 +457,20 @@ mod tests {
             &questions,
         );
         assert_eq!(stray[0].id, "q7");
+    }
+
+    #[test]
+    fn opencode_gets_state_and_plain_question_ids() {
+        let questions = [question("event-gate/show")];
+        let body = opencode_body(
+            &request_body("gemini-decision-2", "state", &questions),
+            &questions,
+        );
+
+        assert_eq!(body["state"], "state");
+        assert_eq!(body["model"], "gemini-decision-2");
+        assert_eq!(body["questions"]["q0"]["type"], "noul");
+        assert_eq!(body["questions"].as_object().unwrap().len(), 1);
     }
 
     #[test]

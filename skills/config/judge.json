@@ -34,7 +34,7 @@
         }
       },
       "go-gemini": {
-        "format": "systemone",
+        "format": "opencode",
         "endpoint": "https://opencode.ai/inference/go/systemone",
         "model": "gemini-decision-2",
         "key": {
@@ -42,7 +42,7 @@
         }
       },
       "go-jev": {
-        "format": "systemone",
+        "format": "opencode",
         "endpoint": "https://opencode.ai/inference/go/systemone",
         "model": "jev-1.16",
         "key": {
@@ -50,7 +50,7 @@
         }
       },
       "go-luna": {
-        "format": "systemone",
+        "format": "opencode",
         "endpoint": "https://opencode.ai/inference/go/systemone",
         "model": "gpt-6-luna-decision",
         "key": {

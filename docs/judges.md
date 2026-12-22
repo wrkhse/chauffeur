@@ -77,6 +77,8 @@ All receive the same locally redacted state and typed questions. Jev, SubQ,
 GLiDE and OpenCode Go share the `/v1/systemone` transport; Gemini asks the same questions through
 Google's Decisions API (`POST /v1beta/decisions`, the state as `input`, an
 `x-goog-api-key` header, each question ID sent as `q0`, `q1`, … and named back).
+OpenCode Go's question IDs are renamed the same way, since its Gemini models refuse
+a `/` too.
 All share answer validation; capability thresholds and
 failure postures do not change when the provider changes.
 
@@ -103,7 +105,7 @@ replaces the shipped one. Restart the daemon after changing it.
 ```
 
 - `models`: each model's `format` (`gemini` for Google's Decisions API,
-  `systemone` for Jev, SubQ and OpenCode Go, `glide` for Fastino), its `endpoint` and
+  `systemone` for Jev and SubQ, `glide` for Fastino, `opencode` for OpenCode Go), its `endpoint` and
   `model`, the environment variable holding its `key`, and an optional
   `timeout_ms` (3,000 by default, 100 to 10,000). Gemini, Jev, SubQ, GLiDE
   and OpenCode Go's three ship.

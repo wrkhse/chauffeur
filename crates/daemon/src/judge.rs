@@ -47,6 +47,8 @@ enum Format {
     Glide,
     /// Google's Decisions API.
     Gemini,
+    /// OpenCode's `/v1/systemone`, with question IDs every model accepts.
+    Opencode,
 }
 
 /// Where a model's key comes from: the environment variable holding it.
@@ -118,6 +120,7 @@ impl Provider {
                 Format::Systemone => HttpClient::new(name.clone(), config.clone())?,
                 Format::Glide => HttpClient::new_glide(config.clone())?.named(name.clone()),
                 Format::Gemini => HttpClient::new_gemini(config.clone())?.named(name.clone()),
+                Format::Opencode => HttpClient::new_opencode(config.clone())?.named(name.clone()),
             })),
             Self::Custom(factory) => factory(),
         }
@@ -697,7 +700,7 @@ mod tests {
         else {
             panic!("expected an HTTP judge")
         };
-        assert_eq!(*format, Format::Systemone);
+        assert_eq!(*format, Format::Opencode);
         assert_eq!(http.base_url, "https://opencode.ai/inference/go/systemone");
         assert_eq!(http.model, "gemini-decision-2");
 
