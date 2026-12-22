@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
-use chauffeur_core::read_files;
+use chauffeur_core::{read_files, read_own_files};
 
 use crate::rule::Rule;
 
@@ -15,6 +15,9 @@ const MAX_FILE_BYTES: u64 = 16_384;
 /// A rule is JSON, or a JavaScript module.
 const RULE_FILES: &[&str] = &["json", "js"];
 const JSON: &[&str] = &["json"];
+/// Times one of your rules is tried: a busy machine can hold a sound script
+/// past its deadline, and a skipped rule stays out until the next reload.
+const OWN_ATTEMPTS: usize = 3;
 const MAX_PROJECT_DEPTH: usize = 8;
 const MAX_PROJECT_FILES: usize = 16;
 const MAX_PROJECT_RULES: usize = 32;
@@ -41,6 +44,46 @@ pub fn load_dirs(directories: &[&Path]) -> Result<Vec<Rule>, String> {
     }
 
     Ok(rules)
+}
+
+/// A rule file left out, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Skipped {
+    pub path: PathBuf,
+    pub error: String,
+}
+
+/// Add your own rules in `directory` to `rules`; a missing directory has
+/// none. Only you write this folder, so a file may be a link, such as into
+/// your dotfiles. A file that cannot be used is returned, not an error, so one
+/// bad rule never takes the others away.
+///
+/// # Errors
+/// An unreadable folder, or one holding too many files.
+pub fn load_own(directory: &Path, rules: &mut Vec<Rule>) -> Result<Vec<Skipped>, String> {
+    let limit = rules.len().saturating_add(MAX_RULES);
+    let mut skipped = Vec::new();
+
+    for (path, bytes) in read_own_files(directory, RULE_FILES, MAX_RULES, MAX_FILE_BYTES)? {
+        let added = bytes.and_then(|bytes| {
+            let mut attempt = || collect(vec![(path.clone(), bytes.clone())], rules, limit);
+            let mut result = attempt();
+
+            for _ in 1..OWN_ATTEMPTS {
+                if result.is_ok() {
+                    break;
+                }
+                result = attempt();
+            }
+            result
+        });
+
+        if let Err(error) = added {
+            skipped.push(Skipped { path, error });
+        }
+    }
+
+    Ok(skipped)
 }
 
 /// Every project rule for `workspace`, from its Git root down to the

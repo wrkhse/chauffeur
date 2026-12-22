@@ -89,6 +89,66 @@ pub fn read_files(
     max_files: usize,
     max_bytes: u64,
 ) -> Result<Vec<(std::path::PathBuf, Vec<u8>)>, String> {
+    list(directory, extensions, max_files, Path::is_file)?
+        .into_iter()
+        .map(|path| {
+            let metadata = std::fs::symlink_metadata(&path)
+                .map_err(|error| format!("stat {}: {error}", path.display()))?;
+            let bytes = read_file(&path, &metadata, max_bytes)?;
+
+            Ok((path, bytes))
+        })
+        .collect()
+}
+
+/// A file's path, and its bytes or why it could not be read.
+pub type ReadFile = (std::path::PathBuf, Result<Vec<u8>, String>);
+
+/// [`read_files`] for a folder only the user writes, such as their config
+/// folder: a linked file is read through its link, and a file that cannot be
+/// read is returned with its error rather than failing the rest.
+///
+/// # Errors
+/// An unreadable folder, or one holding too many files.
+pub fn read_own_files(
+    directory: &Path,
+    extensions: &[&str],
+    max_files: usize,
+    max_bytes: u64,
+) -> Result<Vec<ReadFile>, String> {
+    let wanted = |path: &Path| path.is_file() || path.is_symlink() && !path.exists();
+
+    Ok(list(directory, extensions, max_files, wanted)?
+        .into_iter()
+        .map(|path| {
+            let bytes = std::fs::metadata(&path)
+                .map_err(|error| format!("stat {}: {error}", path.display()))
+                .and_then(|metadata| read_file(&path, &metadata, max_bytes));
+
+            (path, bytes)
+        })
+        .collect())
+}
+
+fn read_file(path: &Path, metadata: &std::fs::Metadata, max_bytes: u64) -> Result<Vec<u8>, String> {
+    if !metadata.is_file() {
+        return Err(format!("{} must be a regular file", path.display()));
+    }
+    if metadata.len() > max_bytes {
+        return Err(format!("{} exceeds {max_bytes} bytes", path.display()));
+    }
+
+    std::fs::read(path).map_err(|error| format!("read {}: {error}", path.display()))
+}
+
+/// The paths directly in `directory` that are `wanted` and have one of
+/// `extensions`, sorted.
+fn list(
+    directory: &Path,
+    extensions: &[&str],
+    max_files: usize,
+    wanted: impl Fn(&Path) -> bool,
+) -> Result<Vec<std::path::PathBuf>, String> {
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -108,7 +168,7 @@ pub fn read_files(
             .map_err(|error| format!("read {}: {error}", directory.display()))?
             .path();
 
-        if path.is_file()
+        if wanted(&path)
             && path
                 .extension()
                 .is_some_and(|extension| extensions.iter().any(|wanted| extension == *wanted))
@@ -126,28 +186,7 @@ pub fn read_files(
     }
 
     paths.sort();
-    paths
-        .into_iter()
-        .map(|path| {
-            let metadata = std::fs::symlink_metadata(&path)
-                .map_err(|error| format!("stat {}: {error}", path.display()))?;
-
-            if !metadata.is_file() {
-                return Err(format!("{} must be a regular file", path.display()));
-            }
-
-            let size = metadata.len();
-
-            if size > max_bytes {
-                return Err(format!("{} exceeds {max_bytes} bytes", path.display()));
-            }
-
-            let bytes = std::fs::read(&path)
-                .map_err(|error| format!("read {}: {error}", path.display()))?;
-
-            Ok((path, bytes))
-        })
-        .collect()
+    Ok(paths)
 }
 
 #[cfg(test)]

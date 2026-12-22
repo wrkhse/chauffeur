@@ -11,7 +11,8 @@ use chauffeur_capability_model_router::{ModelRouter, ModelRouterConfig, Provider
 use chauffeur_capability_monitors::{FollowWork, Monitors, MonitorsConfig};
 use chauffeur_capability_permission::{Permission, PermissionConfig, load_skills};
 use chauffeur_capability_rules::{
-    Rulebook, Rules, RulesConfig, Trigger, load_dirs, load_rulebooks, rulebooks_for,
+    Rulebook, Rules, RulesConfig, Skipped, Trigger, load_dir, load_own, load_rulebooks,
+    rulebooks_for,
 };
 use chauffeur_capability_skill_exposure::{SkillExposure, SkillExposureConfig};
 use chauffeur_capability_skill_review::{SkillReview, SkillReviewConfig};
@@ -66,7 +67,11 @@ impl EngineHandle {
                     .as_deref()
                     .map(crate::learned::load)
                     .unwrap_or_default();
-                let mut engine = build_engine(&options, learned)?;
+                let (mut engine, skipped) = build_engine(&options, learned)?;
+
+                for rule in &skipped {
+                    eprintln!("chauffeur: rule skipped: {}", rule.error);
+                }
 
                 if let Some(path) = &options.state_file {
                     restore(&mut engine, path);
@@ -77,7 +82,7 @@ impl EngineHandle {
                     audit: options.audit_file.clone(),
                 };
 
-                Ok((reloading(engine, options), files))
+                Ok((reloading(engine, options, skipped), files))
             },
             setup,
         )
@@ -101,8 +106,14 @@ fn watched(options: &EngineOptions) -> Vec<PathBuf> {
 
 /// `engine`, rebuilt from the files whenever they change. The hook carries
 /// the running engine's memory and learned patterns into the new one, so
-/// sessions, running rulebooks and learned shapes survive an edit.
-fn reloading(engine: Engine, options: EngineOptions) -> Reloading<Engine> {
+/// sessions, running rulebooks and learned shapes survive an edit. A rule of
+/// yours that newly fails to load keeps the running engine, so a typo never
+/// takes a working rule away; one already `skipped` does not hold up others.
+fn reloading(
+    engine: Engine,
+    options: EngineOptions,
+    mut skipped: Vec<Skipped>,
+) -> Reloading<Engine> {
     let watch = Watch::new(watched(&options));
 
     Reloading::new(
@@ -110,7 +121,15 @@ fn reloading(engine: Engine, options: EngineOptions) -> Reloading<Engine> {
         engine,
         watch,
         Box::new(move |old: &Engine| {
-            let mut fresh = build_engine(&options, old.learned())?;
+            let (mut fresh, failed) = build_engine(&options, old.learned())?;
+
+            if let Some(new) = failed
+                .iter()
+                .find(|rule| !skipped.iter().any(|known| known.path == rule.path))
+            {
+                return Err(new.error.clone());
+            }
+            skipped = failed;
             fresh.load(old.save());
             Ok(fresh)
         }),
@@ -159,16 +178,18 @@ pub(crate) fn persist(engine: &Engine, path: &Path) {
     }
 }
 
+type Capabilities = Vec<Box<dyn Capability>>;
+
 /// Every capability, each with its shipped defaults overlaid by your file of
 /// the same name in `config_dir`. Permission answers through its contracts;
-/// every other capability is judged.
+/// every other capability is judged. Also returns your rules left out.
 fn capabilities(
     config_dir: &Path,
     skills_dir: &Path,
     idle_reminders: bool,
     sourcefed: Option<SourcefedConfig>,
     disabled: &[String],
-) -> Result<Vec<Box<dyn Capability>>, String> {
+) -> Result<(Capabilities, Vec<Skipped>), String> {
     let config = |name: &str| config_dir.join(name);
     let providers: Vec<Arc<dyn Provider>> = vec![
         Arc::new(AnthropicProvider::load(&config(
@@ -195,7 +216,8 @@ fn capabilities(
     })?;
     let permission =
         Permission::new(contracts).with_config(PermissionConfig::load(&config("permission.json"))?);
-    let mut rules = load_dirs(&[&skills_dir.join("rules"), &config("rules")])?;
+    let mut rules = load_dir(&skills_dir.join("rules"))?;
+    let skipped = load_own(&config("rules"), &mut rules)?;
     switch_off(disabled, "rules", &mut rules, |rule| &rule.id)?;
 
     if !idle_reminders {
@@ -237,7 +259,7 @@ fn capabilities(
         ))),
     }
 
-    Ok(capabilities)
+    Ok((capabilities, skipped))
 }
 
 /// The shipped rulebooks, from `skills_dir/rulebooks`.
@@ -343,21 +365,20 @@ fn without(
         .collect())
 }
 
-/// Build the engine from the files, with patterns it learned before.
+/// Build the engine from the files, with patterns it learned before. Also
+/// returns your rules left out.
 fn build_engine(
     options: &EngineOptions,
     (learned_backstop, learned_shapes): (Vec<String>, LearnedShapes),
-) -> Result<Engine, String> {
-    let capabilities = without(
-        capabilities(
-            &options.config_dir,
-            &options.skills_dir,
-            options.idle_reminders,
-            options.sourcefed.clone(),
-            &options.disabled,
-        )?,
+) -> Result<(Engine, Vec<Skipped>), String> {
+    let (capabilities, skipped) = capabilities(
+        &options.config_dir,
+        &options.skills_dir,
+        options.idle_reminders,
+        options.sourcefed.clone(),
         &options.disabled,
     )?;
+    let capabilities = without(capabilities, &options.disabled)?;
 
     let backstop = crate::backstop::load(&options.config_dir)?;
     let redaction_path = options.config_dir.join("redaction.json");
@@ -368,13 +389,15 @@ fn build_engine(
     let situation = SituationTexts::load(&options.config_dir.join("situation.json"))?;
     let (routes, facts) = crate::judges::load(&options.config_dir)?;
 
-    Ok(Engine::hosted(capabilities)?
+    let engine = Engine::hosted(capabilities)?
         .with_judge(Box::new(facts))
         .with_routes(routes)
         .with_backstop(backstop.with_learned(learned_backstop))
         .with_redactor(redactor)
         .with_learning(learning)
-        .with_situation_texts(situation))
+        .with_situation_texts(situation);
+
+    Ok((engine, skipped))
 }
 
 #[cfg(test)]
@@ -464,7 +487,7 @@ mod tests {
         assert!(capabilities(&config, &skills, true, None, &disabled).is_ok());
 
         // Each one named is gone, and only those.
-        let mut rules = load_dirs(&[&skills.join("rules")]).unwrap();
+        let mut rules = load_dir(&skills.join("rules")).unwrap();
         let mut contracts = load_skills(&skills.join("permission")).unwrap();
         assert!(!rules.is_empty() && !contracts.is_empty());
         switch_off(&disabled, "rules", &mut rules, |rule| &rule.id).unwrap();
@@ -479,7 +502,7 @@ mod tests {
         );
         assert!(contracts.is_empty());
 
-        let mut rules = load_dirs(&[&skills.join("rules")]).unwrap();
+        let mut rules = load_dir(&skills.join("rules")).unwrap();
         let before = rules.len();
         switch_off(&disabled[..1], "rules", &mut rules, |rule| &rule.id).unwrap();
         assert_eq!(rules.len(), before - 1);
