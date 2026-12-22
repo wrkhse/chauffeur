@@ -247,7 +247,11 @@ at a median of about 150 ms. The judges are chosen in
 { "system_one": { "order": ["jev", "subq"] } }
 ```
 
-Jev reads `TYPESAFE_API_KEY` and SubQ `SUBQ_API_KEY`. Restart the daemon after
+With an [OpenCode Go](https://opencode.ai/docs/go/#decision-models) subscription,
+`["go-gemini", "gemini"]` asks the same Gemini model through Go first.
+
+Jev reads `TYPESAFE_API_KEY`, SubQ `SUBQ_API_KEY` and the Go models
+`OPENCODE_API_KEY`. Restart the daemon after
 changing the file. Fallback happens only on failed calls or invalid answers,
 never to override a valid low-confidence answer. A failed model is retried
 after 60 seconds. Each has a 3-second timeout. [Judge configuration](docs/judges.md)

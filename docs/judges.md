@@ -62,17 +62,23 @@ else `renewal.cache_seconds` for its provider.
 
 ## System One providers
 
-Chauffeur supports four System One providers:
+Chauffeur supports five System One providers:
 
 - **Gemini Decision**, from Google, the default (`gemini-decision-2`).
 - **Jev**, from TypeSafe, optional (`jev-latest`).
 - **SubQ Snap**, optional (`subq-snap-preview`).
 - **Fastino GLiDE**, optional (`fastino/GLiDE`).
+- **OpenCode Go**, optional: a [Go subscription](https://opencode.ai/docs/go/#decision-models)
+  serves Gemini Decision 2 (`go-gemini`), Jev 1.16 (`go-jev`) and GPT-6 Luna
+  Decision (`go-luna`) with one `OPENCODE_API_KEY`. Calls count against the
+  plan's allowance at list price.
 
-All receive the same locally redacted state and typed questions. Jev, SubQ and
-GLiDE share the `/v1/systemone` transport; Gemini asks the same questions through
+All receive the same locally redacted state and typed questions. Jev, SubQ,
+GLiDE and OpenCode Go share the `/v1/systemone` transport; Gemini asks the same questions through
 Google's Decisions API (`POST /v1beta/decisions`, the state as `input`, an
 `x-goog-api-key` header, each question ID sent as `q0`, `q1`, … and named back).
+OpenCode Go's question IDs are renamed the same way, since its Gemini models refuse
+a `/` too.
 All share answer validation; capability thresholds and
 failure postures do not change when the provider changes.
 
@@ -99,12 +105,14 @@ replaces the shipped one. Restart the daemon after changing it.
 ```
 
 - `models`: each model's `format` (`gemini` for Google's Decisions API,
-  `systemone` for Jev and SubQ, `glide` for Fastino), its `endpoint` and
+  `systemone` for Jev and SubQ, `glide` for Fastino, `opencode` for OpenCode Go), its `endpoint` and
   `model`, the environment variable holding its `key`, and an optional
-  `timeout_ms` (3,000 by default, 100 to 10,000). Gemini, Jev, SubQ and GLiDE ship.
+  `timeout_ms` (3,000 by default, 100 to 10,000). Gemini, Jev, SubQ, GLiDE
+  and OpenCode Go's three ship.
 - `order`: the first model answers; each next one answers only when the one
   before it fails (see Fallback below). `["jev", "subq"]` is Jev with SubQ as its
-  fallback; `["subq"]` is SubQ alone.
+  fallback; `["subq"]` is SubQ alone; `["go-gemini", "gemini"]` uses an
+  OpenCode Go subscription first and Google's own API when that fails.
 - `escalate`: a second opinion on doubtful answers (see Confidence escalation).
 
 Keys stay in the environment: only the models in `order` and `escalate.to` need

@@ -12,11 +12,12 @@ use std::path::{Path, PathBuf};
 const SHIM: &str = "share/chauffeur/opencode-plugin.js";
 /// The judges' keys the service env file carries, when this shell has them;
 /// the first is the default judge's, asked for when none is set.
-const KEYS: [&str; 4] = [
+const KEYS: [&str; 5] = [
     "GEMINI_API_KEY",
     "TYPESAFE_API_KEY",
     "SUBQ_API_KEY",
     "FASTINO_API_KEY",
+    "OPENCODE_API_KEY",
 ];
 /// The npm package whose plugin would load beside this one.
 const NPM_PACKAGE: &str = "@fdcn/chauffeur";
