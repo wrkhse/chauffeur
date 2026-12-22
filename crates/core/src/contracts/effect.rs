@@ -78,9 +78,6 @@ pub enum Effect {
     },
     /// Whether the integration event being gated reaches the agent.
     Gate { agent_id: String, deliver: bool },
-    /// Compact the agent's context before the prompt being admitted, with
-    /// `model` writing the summary. The agent keeps its own model.
-    Compact { agent_id: String, model: ModelRef },
     /// Keep the idle agent's prompt cache warm: a transient request on its
     /// context every `every_seconds`, at most `times` times. The agent's next
     /// request of its own ends the warming.
@@ -88,15 +85,6 @@ pub enum Effect {
         agent_id: String,
         every_seconds: u64,
         times: u32,
-    },
-    /// The idle agent's prompt cache will have expired `after_seconds` from
-    /// now, warming included: if the agent is still idle then, or still
-    /// waiting on its question to the user, ask whether to renew its context,
-    /// so whatever input comes next, the answer included, finds it renewed
-    /// instead of re-reading it cold.
-    RenewWhenIdle {
-        agent_id: String,
-        after_seconds: u64,
     },
     /// The answer to a skill review: whether to add the skill.
     SkillVerdict {

@@ -9,7 +9,6 @@ import { hostModel, ref, sameModel } from "./model-router.js"
 import { mcpSettled } from "./mcp-settle.js"
 import { applyNamespaces } from "./namespaces.js"
 import { ASK_TOOL } from "./ask-tool.js"
-import { NO_RENEWAL, type RenewalControl } from "./renewal.js"
 import { Texts, type TextsSource } from "./texts.js"
 import { TODO_TOOL } from "./todo-data.js"
 import { catalogEntry, signal, TEXT_CODE_POINTS, type CatalogEntry, type CodeModeNamespace, type ContextEffect, type HostEffect, type ModelRef } from "./protocol.js"
@@ -120,7 +119,7 @@ class HiddenTools {
  * unneeded for the context, bringing them back when the engine says so.
  * Everything is derived from session history, so a restart loses nothing.
  */
-export const installExposure = (renewal: RenewalControl = NO_RENEWAL, env: Record<string, string | undefined> = process.env): Effect.Effect<ExposureControl, never, Host | Daemon | Texts | Scope.Scope> => Effect.gen(function* () {
+export const installExposure = (env: Record<string, string | undefined> = process.env): Effect.Effect<ExposureControl, never, Host | Daemon | Texts | Scope.Scope> => Effect.gen(function* () {
   const host = yield* Host
   const daemon = yield* Daemon
   const texts = yield* Texts
@@ -150,9 +149,7 @@ export const installExposure = (renewal: RenewalControl = NO_RENEWAL, env: Recor
     const sessionID = String(event.sessionID)
 
     return Effect.gen(function* () {
-      // A compaction queued ahead of this prompt starts a new context for it.
-      const renewed = yield* renewal.renew(event.sessionID)
-      const { firstInContext, skills, attached, model, agent, workspace } = yield* admission(host, event, (set) => hidden.remember(sessionID, set), renewed)
+      const { firstInContext, skills, attached, model, agent, workspace } = yield* admission(host, event, (set) => hidden.remember(sessionID, set))
       const requestTools = hidden.requests.forAgent(agent)
 
       hidden.requests.admit(sessionID, agent)
@@ -306,12 +303,11 @@ function hideTools(host: Plugin.Context, event: SessionPrompt, effect: ToolsEffe
 /**
  * The prompt's context, whether it starts one, the skills to judge, and the
  * session's model. A subagent's first prompt continues its parent's context
- * instead of starting one. A `renewed` prompt follows a compaction queued
- * ahead of it, so it starts a context of its own.
+ * instead of starting one.
  */
-function admission(host: Plugin.Context, event: SessionPrompt, remember: (set: Hidden) => void, renewed: boolean) {
+function admission(host: Plugin.Context, event: SessionPrompt, remember: (set: Hidden) => void) {
   return Effect.gen(function* () {
-    const context = renewed ? [] : currentContext(yield* host.session.context({ sessionID: event.sessionID }))
+    const context = currentContext(yield* host.session.context({ sessionID: event.sessionID }))
     const fresh = !context.some((message) => message.type === "user" && !isIntegrationMessage(message.metadata))
     const session = yield* host.session.get({ sessionID: event.sessionID })
 

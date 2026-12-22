@@ -11,7 +11,7 @@ reasonings and returns a ruling for each. Three kinds ship:
 | `facts`      | JavaScript rules, no model                     | yes/no questions, from the facts they carry    |
 
 A capability never knows which judge answered. Each question carries its
-facts (named whole numbers, such as `idle_seconds`) beside its wording, so a
+facts (named whole numbers, such as `bytes`) beside its wording, so a
 judge that reads facts and a model that reads text can both answer it.
 
 ## Routes
@@ -21,27 +21,21 @@ unless `routes` in [`skills/config/judge.json`](../skills/config/judge.json)
 names another judge for its ID (`capability/question`):
 
 ```json
-{ "routes": { "model-router/renew_context": "facts" } }
+{ "routes": { "example/ready": "facts" } }
 ```
 
-The `facts` judge answers each question by its rule, a JavaScript module like
-the shipped [`skills/facts/renew-context.js`](../skills/facts/renew-context.js):
+The `facts` judge answers each question by its rule, a JavaScript module in
+your `~/.config/chauffeur/facts/` folder:
 
 ```js
 export default {
-  id: "model-router/renew_context",
+  id: "example/ready",
   answer(facts) {
-    const { idle_seconds, cache_seconds, context_tokens, context_budget } = facts;
-    return idle_seconds >= cache_seconds && context_tokens >= context_budget;
+    const { ready, required } = facts;
+    return ready >= required;
   },
 };
 ```
-
-The model router computes `context_budget` from `renewal.budget` in
-`model-router.json`: `share` of the model's window, clamped between
-`min_tokens` and `max_tokens` (the ceiling when the window is unknown).
-`cache_seconds` is the model's `cache.ttl` as the user set it in the host,
-else `renewal.cache_seconds` for its provider.
 
 - `answer(facts)` returning `true` or `false` is a certain yes or no. `null`, an
   error, or reading a fact the question lacks leaves the question unanswered,
@@ -50,11 +44,11 @@ else `renewal.cache_seconds` for its provider.
   is false, so a question lacking `b` gets a certain no instead. Rules run in the same
   QuickJS sandbox as JavaScript rules (no I/O, 16 MiB, 50 ms).
 - Your `~/.config/chauffeur/judge.json` can add routes or replace one
-  (`{ "routes": { "model-router/renew_context": "system_one" } }` hands the
-  question back to Jev), and `~/.config/chauffeur/facts/*.js` add rules or
-  replace a shipped one with the same `id`. A route to an unknown judge, or to
-  `facts` without a rule, stops the daemon with an error naming it, as does
-  the old JSON `facts` block in `judge.json`. Edits apply without a restart.
+  (`{ "routes": { "example/ready": "system_one" } }` hands the question back
+  to Jev), and `~/.config/chauffeur/facts/*.js` add rules. A route to an
+  unknown judge, or to `facts` without a rule, stops the daemon with an error
+  naming it, as does the old JSON `facts` block in `judge.json`. Edits apply
+  without a restart.
 - The engine runs the facts judge itself while it plans a round, with no I/O:
   a signal whose questions all go to it never waits on a model, and a System
   One failure does not lose its answers. System One and System Two run on the

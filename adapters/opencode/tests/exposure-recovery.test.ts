@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
 import { installExposure } from "../src/exposure.js"
-import { NO_RENEWAL } from "../src/renewal.js"
 import { fakeHost, Hooks, install, noDaemon, sessionID as session } from "./support.js"
 
 const browser = { id: "browser_open", description: "Open a browser tab" }
@@ -15,7 +14,7 @@ test("host skill is hidden from model requests unless host skills are kept", asy
       storage: { get: () => Effect.succeed([]) },
     })
 
-    const plugin = await install(installExposure(NO_RENEWAL, env), host, noDaemon)
+    const plugin = await install(installExposure(env), host, noDaemon)
 
     try {
       for (const name of ["context", "generate", "compaction"]) {

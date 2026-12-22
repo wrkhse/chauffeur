@@ -4,21 +4,20 @@
 //!
 //! ```js
 //! export default {
-//!   id: "model-router/renew_context",
+//!   id: "example/ready",
 //!   answer(facts) {
 //!     // Read every fact first: && would stop early and answer a certain
 //!     // no for a question that lacks a later fact.
-//!     const { idle_seconds, cache_seconds, context_tokens, context_budget } = facts;
-//!     return idle_seconds >= cache_seconds && context_tokens >= context_budget;
+//!     const { ready, required } = facts;
+//!     return ready >= required;
 //!   },
 //! };
 //! ```
 //!
 //! `true` or `false` is a certain yes or no. `null`, an error, or reading a
 //! fact the question lacks leaves the question unanswered, so its capability
-//! applies the same failure posture as for a model that did not answer. The
-//! shipped rules are compiled in (`skills/facts/`); yours, in a folder of
-//! `.js` files, replace one with the same ID or add more.
+//! applies the same failure posture as for a model that did not answer. Rules
+//! live in a folder of `.js` files, one per question ID.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -36,12 +35,6 @@ const ANSWER: &str = "answer";
 /// Rules one folder holds, at most.
 const MAX_RULES: usize = 64;
 const MAX_FILE_BYTES: u64 = 16_384;
-/// The shipped rules, by file name.
-const SHIPPED: &[(&str, &str)] = &[(
-    "renew-context.js",
-    include_str!("../../../skills/facts/renew-context.js"),
-)];
-
 /// The facts judge over its rules, by question ID.
 #[derive(Clone, Debug, Default)]
 pub struct FactsJudge {
@@ -54,18 +47,13 @@ pub struct FactsJudge {
 const MAX_LOGGED: usize = 64;
 
 impl FactsJudge {
-    /// The shipped rules, then each `*.js` in `directory` (none when it is
-    /// missing); yours replace a shipped rule with the same ID.
+    /// Each `*.js` in `directory` (none when it is missing), by question ID.
     ///
     /// # Errors
-    /// A file that is not a valid rule, or two of yours with one ID.
+    /// A file that is not a valid rule, or two with one ID.
     pub fn load(directory: &Path) -> Result<Self, String> {
         let mut judge = Self::default();
 
-        for (name, source) in SHIPPED {
-            judge.add(name, source, false)?;
-        }
-        let mut yours = Self::default();
         for (path, bytes) in read_files(directory, &["js"], MAX_RULES, MAX_FILE_BYTES)? {
             let source =
                 String::from_utf8(bytes).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -73,17 +61,16 @@ impl FactsJudge {
                 .file_name()
                 .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
 
-            yours
-                .add(&name, &source, true)
+            judge
+                .add(&name, &source)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
         }
-        judge.rules.extend(yours.rules);
 
         Ok(judge)
     }
 
-    /// Add the rule in `source`; with `unique`, an ID already here is an error.
-    fn add(&mut self, name: &str, source: &str, unique: bool) -> Result<(), String> {
+    /// Add the rule in `source`; an ID already here is an error.
+    fn add(&mut self, name: &str, source: &str) -> Result<(), String> {
         let script = Script::load(name, source)?;
         let id = script
             .data()
@@ -112,7 +99,7 @@ impl FactsJudge {
         {
             return Err(format!("{id}: unknown field {field}"));
         }
-        if self.rules.insert(id.clone(), script).is_some() && unique {
+        if self.rules.insert(id.clone(), script).is_some() {
             return Err(format!("two rules answer {id}"));
         }
 
@@ -230,70 +217,45 @@ mod tests {
             .unwrap()
     }
 
-    const RENEW: &str = "model-router/renew_context";
+    const READY: &str = "example/ready";
 
-    fn renewal(idle: i64, tokens: i64) -> Question {
-        question(
-            RENEW,
-            &[
-                ("idle_seconds", idle),
-                ("cache_seconds", 300),
-                ("context_tokens", tokens),
-                ("context_budget", 100_000),
-            ],
-        )
+    fn ready_rule() -> &'static str {
+        "export default { id: 'example/ready', answer(facts) { const { ready, required } = facts; return ready >= required; } };"
+    }
+
+    fn ready(ready: i64, required: i64) -> Question {
+        question(READY, &[("ready", ready), ("required", required)])
     }
 
     #[test]
-    fn the_shipped_rule_answers_a_certain_yes_or_no_from_the_question_s_facts() {
-        let mut judge = FactsJudge::load(&folder("none", &[])).unwrap();
+    fn a_rule_answers_a_certain_yes_or_no_from_the_question_s_facts() {
+        let mut judge = FactsJudge::load(&folder("ready", &[("ready.js", ready_rule())])).unwrap();
 
-        let answers = rule(&mut judge, &[renewal(900, 600_000)]);
+        let answers = rule(&mut judge, &[ready(900, 300)]);
         assert_eq!(answers[0].value, AnswerValue::Noul(1.0));
         assert_eq!(answers[0].confidence, Some(1.0));
-        for (idle, tokens) in [(60, 600_000), (900, 90_000)] {
-            assert_eq!(
-                rule(&mut judge, &[renewal(idle, tokens)])[0].value,
-                AnswerValue::Noul(0.0)
-            );
-        }
-        assert!(judge.local() && judge.has(RENEW));
+        assert_eq!(
+            rule(&mut judge, &[ready(60, 300)])[0].value,
+            AnswerValue::Noul(0.0)
+        );
+        assert!(judge.local() && judge.has(READY));
     }
 
     #[test]
     fn a_question_without_a_rule_a_fact_it_reads_or_an_answer_goes_unanswered() {
         let unsure = "export default { id: 'unsure', answer(facts) { return facts.tokens > 10 ? true : null; } };";
-        let mut judge = FactsJudge::load(&folder("unsure", &[("unsure.js", unsure)])).unwrap();
+        let mut judge = FactsJudge::load(&folder(
+            "unsure",
+            &[("unsure.js", unsure), ("ready.js", ready_rule())],
+        ))
+        .unwrap();
 
         assert!(rule(&mut judge, &[question("unknown", &[("tokens", 4)])]).is_empty());
-        assert!(rule(&mut judge, &[question(RENEW, &[("idle_seconds", 900)])]).is_empty());
-        // A warm cache with no context facts is still unanswered, not a no.
-        assert!(
-            rule(
-                &mut judge,
-                &[question(
-                    RENEW,
-                    &[("idle_seconds", 60), ("cache_seconds", 300)]
-                )]
-            )
-            .is_empty()
-        );
+        assert!(rule(&mut judge, &[question(READY, &[("ready", 900)])]).is_empty());
         assert!(rule(&mut judge, &[question("unsure", &[("tokens", 4)])]).is_empty());
         assert_eq!(
             rule(&mut judge, &[question("unsure", &[("tokens", 40)])])[0].value,
             AnswerValue::Noul(1.0)
-        );
-    }
-
-    #[test]
-    fn your_rule_replaces_the_shipped_one_with_its_id() {
-        let never =
-            "export default { id: 'model-router/renew_context', answer() { return false; } };";
-        let mut judge = FactsJudge::load(&folder("never", &[("renew.js", never)])).unwrap();
-
-        assert_eq!(
-            rule(&mut judge, &[renewal(900, 600_000)])[0].value,
-            AnswerValue::Noul(0.0)
         );
     }
 

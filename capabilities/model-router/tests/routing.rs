@@ -1264,93 +1264,8 @@ fn a_lasting_limit_never_offers_stay_and_one_candidate_switches_without_asking()
     assert_eq!(effects, switch("openai/sol"));
 }
 
-/// A prompt resuming a 600k-token context on anthropic/opus after 20 idle
-/// minutes, with `available` models.
-fn resumed(available: &[&str], window: u64) -> Signal {
-    Signal {
-        agent_id: "session".into(),
-        at: 1,
-        kind: SignalKind::ContextResumed {
-            model: model("anthropic/opus"),
-            context_tokens: 600_000,
-            context_window: window,
-            idle_seconds: 1_200,
-            cache_seconds: None,
-            available: available
-                .iter()
-                .map(|key| AvailableModel {
-                    model: model(key),
-                    usable: true,
-                })
-                .collect(),
-        },
-    }
-}
-
-fn renew(p: f32) -> Answer {
-    Answer {
-        id: "renew_context".into(),
-        value: AnswerValue::Noul(p),
-        confidence: Some(1.0),
-    }
-}
-
-fn compact(key: &str) -> Vec<Effect> {
-    vec![Effect::Compact {
-        agent_id: "session".into(),
-        model: model(key),
-    }]
-}
-
 #[test]
-fn a_resumed_context_asks_with_its_facts_and_a_yes_compacts_with_the_fast_model() {
-    let mut router = router(&[]);
-    let signal = resumed(
-        &["anthropic/opus", "anthropic/haiku", "openai/spark"],
-        1_000_000,
-    );
-    let Plan::Ask(questions) = router.plan(&Situation::default(), &signal) else {
-        panic!("expected the renewal question")
-    };
-    let facts = &questions[0].facts;
-
-    assert_eq!(questions[0].id, "renew_context");
-    assert_eq!(facts["idle_seconds"], 1_200);
-    assert_eq!(facts["cache_seconds"], 300);
-    assert_eq!(facts["context_tokens"], 600_000);
-    assert_eq!(facts["context_window"], 1_000_000);
-    assert_eq!(facts["context_budget"], 100_000);
-    assert!(questions[0].instructions.contains("idle 20 minutes"));
-    assert!(questions[0].instructions.contains("at least 100000 tokens"));
-
-    // The agent's own provider's fast model writes the summary.
-    assert_eq!(
-        router.decide(&signal, Some(&[renew(1.0)])),
-        compact("anthropic/haiku")
-    );
-
-    router.plan(&Situation::default(), &signal);
-    assert!(router.decide(&signal, Some(&[renew(0.0)])).is_empty());
-    router.plan(&Situation::default(), &signal);
-    assert!(router.decide(&signal, None).is_empty());
-}
-
-#[test]
-fn the_cache_lifetime_the_user_set_decides_when_a_context_is_cold() {
-    let mut signal = resumed(&["anthropic/opus", "anthropic/haiku"], 1_000_000);
-
-    if let SignalKind::ContextResumed { cache_seconds, .. } = &mut signal.kind {
-        *cache_seconds = Some(3_600);
-    }
-
-    let Plan::Ask(questions) = router(&[]).plan(&Situation::default(), &signal) else {
-        panic!("expected the renewal question")
-    };
-
-    // Idle 20 minutes of a 1-hour cache: still warm.
-    assert_eq!(questions[0].facts["cache_seconds"], 3_600);
-    assert!(questions[0].instructions.contains("(60 minutes)"));
-
+fn the_cache_lifetime_the_user_set_decides_when_an_idle_context_is_warmed() {
     let mut idle = idle("anthropic/opus", prices(4_000_000, 200_000, 5_000_000));
 
     if let SignalKind::ContextIdle { cache_seconds, .. } = &mut idle.kind {
@@ -1364,118 +1279,6 @@ fn the_cache_lifetime_the_user_set_decides_when_a_context_is_cold() {
     );
 }
 
-#[test]
-fn an_unknown_window_is_left_out_of_the_facts() {
-    let Plan::Ask(questions) =
-        router(&[]).plan(&Situation::default(), &resumed(&["anthropic/haiku"], 0))
-    else {
-        panic!("expected the renewal question")
-    };
-
-    assert!(!questions[0].facts.contains_key("context_window"));
-    assert_eq!(questions[0].facts["context_budget"], 100_000);
-    assert!(questions[0].instructions.contains("unknown"));
-}
-
-#[test]
-fn the_budget_is_a_share_of_the_window_between_a_floor_and_a_ceiling() {
-    let budget = defaults().renewal.budget;
-
-    assert_eq!(budget.tokens(2_000_000), 100_000);
-    assert_eq!(budget.tokens(1_000_000), 100_000);
-    assert_eq!(budget.tokens(350_000), 75_250);
-    assert_eq!(budget.tokens(128_000), 50_000);
-    assert_eq!(budget.tokens(32_000), 50_000);
-    assert_eq!(budget.tokens(0), 100_000);
-
-    for bad in [
-        r#"{ "share": 0, "min_tokens": 1, "max_tokens": 2 }"#,
-        r#"{ "share": 1.5, "min_tokens": 1, "max_tokens": 2 }"#,
-        r#"{ "share": 0.2, "min_tokens": 3, "max_tokens": 2 }"#,
-        r#"{ "share": 0.2, "min_tokens": 0, "max_tokens": 0 }"#,
-    ] {
-        let config = ModelRouterConfig {
-            renewal: chauffeur_capability_model_router::Renewal {
-                budget: serde_json::from_str(bad).expect("a budget"),
-                ..defaults().renewal
-            },
-            ..defaults()
-        };
-
-        assert!(config.checked().is_err(), "{bad}");
-    }
-}
-
-#[test]
-fn the_summary_model_is_a_pin_then_fast_then_free_and_never_blacklisted() {
-    let decide = |config: ModelRouterConfig, available: &[&str]| {
-        let mut router = router_with(config);
-        let signal = resumed(available, 1_000_000);
-
-        router.plan(&Situation::default(), &signal);
-        router.decide(&signal, Some(&[renew(1.0)]))
-    };
-    let pinned = ModelRouterConfig {
-        renewal: chauffeur_capability_model_router::Renewal {
-            pins: vec!["openai/spark".into()],
-            ..defaults().renewal
-        },
-        ..defaults()
-    };
-    let everything = [
-        "anthropic/opus",
-        "anthropic/haiku",
-        "openai/spark",
-        "opencode/x-free",
-    ];
-
-    assert_eq!(decide(pinned, &everything), compact("openai/spark"));
-    // Without the agent's own fast model, another provider's.
-    assert_eq!(
-        decide(
-            defaults(),
-            &["anthropic/opus", "openai/spark", "opencode/x-free"]
-        ),
-        compact("openai/spark")
-    );
-    // No fast model at all: a free one.
-    assert_eq!(
-        decide(defaults(), &["anthropic/opus", "opencode/x-free"]),
-        compact("opencode/x-free")
-    );
-    let blocked = ModelRouterConfig {
-        blacklist: vec!["anthropic/haiku".into()],
-        ..defaults()
-    };
-    assert_eq!(
-        decide(blocked, &["anthropic/haiku", "openai/spark"]),
-        compact("openai/spark")
-    );
-}
-
-#[test]
-fn with_the_shipped_tables_an_efficient_session_is_still_summarized_by_a_fast_model() {
-    for current in [
-        "anthropic/claude-opus-5-5#low",
-        "anthropic/claude-sonnet-5-5#high",
-        "openai/gpt-6.1-terra#high",
-    ] {
-        let mut router = shipped_router();
-        let mut signal = resumed(&HOST_MODELS, 1_000_000);
-
-        if let SignalKind::ContextResumed { model: on, .. } = &mut signal.kind {
-            *on = model(current);
-        }
-
-        router.plan(&Situation::default(), &signal);
-        assert_eq!(
-            router.decide(&signal, Some(&[renew(1.0)])),
-            compact("openai/gpt-6-luna"),
-            "{current}"
-        );
-    }
-}
-
 /// Prices in millionths of a dollar per million tokens: input, cache read, cache write.
 fn prices(input: u64, cache_read: u64, cache_write: u64) -> CachePrices {
     CachePrices {
@@ -1486,7 +1289,7 @@ fn prices(input: u64, cache_read: u64, cache_write: u64) -> CachePrices {
 }
 
 /// A session on `key` going idle with a 60k-token context of a 1M-token
-/// window, under its 100k budget.
+/// window.
 fn idle(key: &str, prices: CachePrices) -> Signal {
     Signal {
         agent_id: "session".into(),
@@ -1495,7 +1298,6 @@ fn idle(key: &str, prices: CachePrices) -> Signal {
             model: model(key),
             context_tokens: 60_000,
             context_window: 1_000_000,
-            awaiting_answer: false,
             prices,
             cache_seconds: None,
         },
@@ -1562,12 +1364,9 @@ fn a_context_that_caching_cannot_save_or_a_limited_provider_is_not_warmed() {
 
     // Warming off.
     let off = ModelRouterConfig {
-        renewal: chauffeur_capability_model_router::Renewal {
-            warming: chauffeur_capability_model_router::Warming {
-                max_seconds: 0,
-                ..defaults().renewal.warming
-            },
-            ..defaults().renewal
+        warming: chauffeur_capability_model_router::Warming {
+            max_seconds: 0,
+            ..defaults().warming
         },
         ..defaults()
     };
@@ -1588,113 +1387,5 @@ fn a_context_that_caching_cannot_save_or_a_limited_provider_is_not_warmed() {
     assert_eq!(
         limited.plan(&Situation::default(), &idle("openai/sol", opus)),
         warm(1_740, 2)
-    );
-}
-
-#[test]
-fn an_idle_context_over_its_budget_is_renewed_once_its_cache_and_warming_run_out() {
-    let opus = prices(4_000_000, 200_000, 5_000_000);
-    let over = |key: &str, cache_seconds: Option<u64>| {
-        let mut signal = idle(key, opus);
-
-        if let SignalKind::ContextIdle {
-            context_tokens,
-            cache_seconds: set,
-            ..
-        } = &mut signal.kind
-        {
-            *context_tokens = 550_000;
-            *set = cache_seconds;
-        }
-
-        signal
-    };
-    let renew = |after_seconds: u64| Effect::RenewWhenIdle {
-        agent_id: "session".into(),
-        after_seconds,
-    };
-    let warm = |every_seconds: u64, times: u32| Effect::Warm {
-        agent_id: "session".into(),
-        every_seconds,
-        times,
-    };
-    let plan = |signal: &Signal| router(&[]).plan(&Situation::default(), signal);
-
-    // A 1-hour cache warmed once at 59 minutes lasts until 1:59; a minute's
-    // margin later, the session is renewed if nothing woke it.
-    assert_eq!(
-        plan(&over("anthropic/opus", Some(3_600))),
-        Plan::Settled(vec![warm(3_540, 1), renew(3_540 + 3_600 + 60)])
-    );
-    // Not warmed: renewed a minute after the cache expires.
-    let mut unwarmed = over("anthropic/opus", Some(3_600));
-    if let SignalKind::ContextIdle { prices, .. } = &mut unwarmed.kind {
-        *prices = CachePrices::default();
-    }
-    assert_eq!(plan(&unwarmed), Plan::Settled(vec![renew(3_600 + 60)]));
-
-    // Awaiting the answer to its question: never warmed, renewed a minute
-    // after the cache expires.
-    let mut asking = over("anthropic/opus", Some(3_600));
-    if let SignalKind::ContextIdle {
-        awaiting_answer, ..
-    } = &mut asking.kind
-    {
-        *awaiting_answer = true;
-    }
-    assert_eq!(plan(&asking), Plan::Settled(vec![renew(3_600 + 60)]));
-
-    // Under the budget, or on a fast-tier model: warmed only, or left alone.
-    assert_eq!(
-        plan(&idle("anthropic/opus", opus)),
-        Plan::Settled(vec![warm(240, 14)])
-    );
-    let mut cheap = over("anthropic/haiku", None);
-    if let SignalKind::ContextIdle { prices, .. } = &mut cheap.kind {
-        *prices = CachePrices::default();
-    }
-    assert_eq!(plan(&cheap), Plan::Skip);
-
-    // A provider the agent hit a usage limit on is not warmed, but is renewed.
-    let mut limited = router(&[]);
-    let failed = limit(false);
-    limited.plan(&Situation::default(), &failed);
-    limited.decide(&failed, Some(&[choice("openai/sol", 0.9)]));
-    assert_eq!(
-        limited.plan(&Situation::default(), &over("anthropic/opus", Some(3_600))),
-        Plan::Settled(vec![renew(3_600 + 60)])
-    );
-}
-
-#[test]
-fn a_session_already_on_a_cheap_model_is_left_to_compact_the_usual_way() {
-    let on = |key: &str| {
-        let mut signal = resumed(
-            &["anthropic/opus", "anthropic/haiku", "opencode/x-free"],
-            200_000,
-        );
-
-        if let SignalKind::ContextResumed { model, .. } = &mut signal.kind {
-            *model = model_ref(key);
-        }
-
-        router(&[]).plan(&Situation::default(), &signal)
-    };
-
-    // A fast-tier model, a gateway copy of one, or a free last resort.
-    assert_eq!(on("anthropic/haiku"), Plan::Skip);
-    assert_eq!(on("opencode/haiku"), Plan::Skip);
-    assert_eq!(on("opencode/x-free"), Plan::Skip);
-    assert!(matches!(on("anthropic/opus"), Plan::Ask(_)));
-}
-
-#[test]
-fn nothing_is_asked_when_no_model_can_write_the_summary() {
-    assert_eq!(
-        router(&[]).plan(
-            &Situation::default(),
-            &resumed(&["anthropic/opus"], 1_000_000)
-        ),
-        Plan::Skip
     );
 }
