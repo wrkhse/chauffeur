@@ -40,7 +40,7 @@ pub use texts::RulesTexts;
 pub fn rulebooks_for(shipped: Vec<Rulebook>, workspace: &str) -> Result<Vec<Rulebook>, String> {
     Books::new(shipped, true).available(workspace)
 }
-pub use source::{load_dir, load_dirs, load_project};
+pub use source::{Skipped, load_dir, load_dirs, load_own, load_project};
 
 /// The rules that held for a signal, or a rulebook command's answer.
 pub struct Verdict {

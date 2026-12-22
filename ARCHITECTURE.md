@@ -579,8 +579,10 @@ browser use there is caught by watching `execute`.
 
 Your own rules, for every session on the machine, live in
 `$CHAUFFEUR_CONFIG_DIR/rules/` and load after the shipped ones, up to 64 per
-folder. An ID must be unique across both folders, so a personal rule never
-silently replaces a shipped one. Shipped and personal `turn_end` rules run
+folder. A file there may be a link, such as into your dotfiles. An ID must be
+unique across both folders, so a personal rule never silently replaces a
+shipped one. At startup a personal rule that cannot be used is skipped and
+named in the log; after an edit, one that newly fails keeps the running rules. Shipped and personal `turn_end` rules run
 only when the daemon has `CHAUFFEUR_IDLE_STEERING=true`.
 
 A project keeps its own in `.chauffeur/rules/` (`*.json` or `*.js`), read at each tool result

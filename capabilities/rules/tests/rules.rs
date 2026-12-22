@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chauffeur_capability_rules::{
-    MAX_DELIVERIES_CAP, Rule, Rules, RulesConfig, load_dir, load_dirs, load_project,
+    MAX_DELIVERIES_CAP, Rule, Rules, RulesConfig, load_dir, load_dirs, load_own, load_project,
 };
 use chauffeur_core::{
     Answer, AnswerValue, Delivery, Effect, Engine, Judging, Signal, SignalKind, Step,
@@ -636,6 +636,47 @@ fn your_rules_load_after_the_shipped_ones_and_cannot_reuse_their_ids() {
         load_dirs(&[&shipped, &clash])
             .unwrap_err()
             .contains("duplicate id steer")
+    );
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn your_linked_rule_loads_and_a_bad_one_is_skipped_alone() {
+    let base = std::env::temp_dir().join(format!("chauffeur-rules-own-{}", std::process::id()));
+    let (yours, dotfiles) = (base.join("yours"), base.join("dotfiles"));
+    let write = |path: std::path::PathBuf, id: &str| {
+        std::fs::write(path, serde_json::to_vec(&misuse(id)).unwrap()).unwrap();
+    };
+    std::fs::create_dir_all(&yours).unwrap();
+    std::fs::create_dir_all(&dotfiles).unwrap();
+
+    write(dotfiles.join("linked.json"), "linked");
+    std::os::unix::fs::symlink(dotfiles.join("linked.json"), yours.join("linked.json")).unwrap();
+    std::os::unix::fs::symlink(dotfiles.join("gone.js"), yours.join("gone.js")).unwrap();
+    std::fs::write(yours.join("broken.js"), "export default 1;").unwrap();
+    write(yours.join("clash.json"), "steer");
+    write(yours.join("plain.json"), "plain");
+
+    let shipped = base.join("shipped");
+    std::fs::create_dir_all(&shipped).unwrap();
+    write(shipped.join("steer.json"), "steer");
+    let mut rules = load_dir(&shipped).unwrap();
+    let skipped = load_own(&yours, &mut rules).unwrap();
+
+    let ids: Vec<&str> = rules.iter().map(|rule| rule.id.as_str()).collect();
+    assert_eq!(ids, ["steer", "linked", "plain"]);
+    let names: Vec<_> = skipped
+        .iter()
+        .map(|file| file.path.file_name().unwrap().to_str().unwrap())
+        .collect();
+    assert_eq!(names, ["broken.js", "clash.json", "gone.js"]);
+    assert!(skipped[1].error.contains("duplicate id steer"));
+
+    assert!(
+        load_own(&base.join("missing"), &mut rules)
+            .unwrap()
+            .is_empty()
     );
     std::fs::remove_dir_all(base).unwrap();
 }

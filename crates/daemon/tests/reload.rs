@@ -49,6 +49,45 @@ fn cat(at: u64) -> Signal {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_bad_rule_of_yours_is_skipped_and_a_linked_one_survives_a_bad_edit() {
+    let root = std::env::temp_dir().join(format!("chauffeur-own-rules-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let yours = root.join("config/rules");
+    let target = root.join("dotfiles.json");
+    std::fs::create_dir_all(&yours).expect("rules folder");
+    std::fs::write(yours.join("broken.js"), "export default 1;").expect("broken rule");
+    std::fs::write(&target, RULE).expect("linked rule");
+    std::os::unix::fs::symlink(&target, yours.join("cat-to-read.json")).expect("link");
+    let (jev, server) = common::serve_jev(yes);
+    let engine = EngineHandle::spawn(EngineOptions {
+        config_dir: root.join("config"),
+        skills_dir: root.join("skills"),
+        judge: chauffeur_daemon::JudgeConfig::jev(jev),
+        system_two: None,
+        idle_reminders: false,
+        sourcefed: None,
+        disabled: Vec::new(),
+        state_file: None,
+        audit_file: None,
+    })
+    .await
+    .expect("a bad personal rule does not stop the engine");
+
+    std::fs::write(&target, "{").expect("break the linked rule");
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+
+    let after = engine.ingest(cat(1)).await.expect("tool result");
+    let _ = std::fs::remove_dir_all(&root);
+    drop(server);
+
+    assert!(
+        format!("{after:?}").contains("View files with the read tool"),
+        "the rule loaded before the bad edit still steers: {after:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_rule_added_while_running_applies_to_the_next_signal() {
     let root = std::env::temp_dir().join(format!("chauffeur-reload-test-{}", std::process::id()));
