@@ -1,9 +1,10 @@
 //! Event gate: integrations such as sourcefed ask before an event reaches the
 //! agent. System One judges whether the event needs the agent to act; only a
 //! confident "no" withholds it, so a failed or unsure judgment delivers. An
-//! event whose body is one of `withhold_bodies` is withheld unasked. With
-//! the integration's monitors, the question also says what the event's
-//! monitor follows. Run it as `Judging::new(EventGate::default())`, with
+//! event from one of `deliver_sources` is delivered unasked, and one whose body
+//! is in `withhold_bodies` is withheld unasked. With the
+//! integration's monitors, the question also says what the event's monitor
+//! follows. Run it as `Judging::new(EventGate::default())`, with
 //! your bar as `EventGate::default().with_config(EventGateConfig::load(path)?)`.
 
 use std::path::Path;
@@ -30,6 +31,9 @@ pub struct EventGateConfig {
     /// A confident no at or below this bar withholds the event; anything
     /// else delivers it.
     pub withhold: Threshold,
+    /// Event sources delivered without asking, such as a timer, which someone
+    /// set so that it would reach the agent.
+    pub deliver_sources: Vec<String>,
     /// Event bodies withheld without asking, such as sourcefed's placeholder
     /// for a Slack message with no text.
     pub withhold_bodies: Vec<String>,
@@ -170,6 +174,15 @@ impl Judged for EventGate {
         else {
             return None;
         };
+
+        if self
+            .config
+            .deliver_sources
+            .iter()
+            .any(|delivered| delivered == source)
+        {
+            return None;
+        }
 
         if self
             .config

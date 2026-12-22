@@ -157,6 +157,26 @@ fn a_slack_message_without_text_is_withheld_unasked() {
     );
 }
 
+#[test]
+fn a_timer_the_agent_or_user_set_is_delivered_unasked() {
+    let signal = Signal {
+        kind: SignalKind::IntegrationEvent {
+            source: "timer".into(),
+            kind: "timer.fired".into(),
+            summary: "Timer check-in fired at 2026-12-22T03:04:07+05:30".into(),
+            body: String::new(),
+            actionable: true,
+            monitor: String::new(),
+        },
+        ..event("", "")
+    };
+
+    assert_eq!(
+        Judging::new(EventGate::default()).plan(&Situation::default(), &signal),
+        Plan::Skip
+    );
+}
+
 fn yours(name: &str, json: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!(
         "chauffeur-event-gate-{}-{name}.json",
