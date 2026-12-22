@@ -196,7 +196,7 @@ export const installLoadSkill: Effect.Effect<void, never, Host | Scope.Scope> = 
 
         const skill = data.find((item) => item.id === input.id)
 
-        if (input.id && !input.query && (!skill || skill.path.startsWith("skill://"))) {
+        if (input.id && !input.query && needsHost(input.id, skill)) {
           return yield* delegated(input, context).pipe(
             Effect.mapError((error) => new LoadSkillError({ message: `${error.message}. Similar IDs: ${matches(data, input.id ?? "")}` })),
           )
@@ -209,6 +209,11 @@ export const installLoadSkill: Effect.Effect<void, never, Host | Scope.Scope> = 
     })
   })
 })
+
+/** The host's skill tool is denied for ids without a server name, so those are answered from the listing. */
+function needsHost(id: string, skill: Skill | undefined): boolean {
+  return id.includes(":") && (!skill || skill.path.startsWith("skill://"))
+}
 
 const DelegatedOutput = Schema.Struct({ directory: Schema.String, content: Schema.String })
 

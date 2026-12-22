@@ -47,6 +47,7 @@ test("unlisted and lazy skills use the host's nested skill call", async () => {
     skill: { list: () => Effect.succeed({ data: [
       { id: "docs:remote", name: "remote", path: "skill://docs:remote/SKILL.md", content: "" },
       { id: "docs:cached", name: "cached", path: "skill://docs:cached/SKILL.md", content: "cached" },
+      { id: "opencode", name: "opencode", path: "skill://opencode/SKILL.md", content: "Built-in instructions." },
     ] }) },
     tool: { transform: (callback: (editor: { add: (tool: Registered) => void }) => void) => Effect.sync(() => {
       callback({ add: (tool) => { tools.push(tool) } })
@@ -72,12 +73,14 @@ test("unlisted and lazy skills use the host's nested skill call", async () => {
   try {
     expect((await Effect.runPromise(tool.execute({ id: "docs:remote" }, context))).content).toBe("Remote instructions.")
     expect((await Effect.runPromise(tool.execute({ id: "docs:cached" }, context))).content).toBe("Remote instructions.")
-    expect((await Effect.runPromise(tool.execute({ id: "not-listed" }, context))).content).toBe("Remote instructions.")
+    expect((await Effect.runPromise(tool.execute({ id: "docs:not-listed" }, context))).content).toBe("Remote instructions.")
+    expect((await Effect.runPromise(tool.execute({ id: "opencode" }, context))).content).toContain("Built-in instructions.")
+    await expect(Effect.runPromise(tool.execute({ id: "opencod" }, context))).rejects.toThrow("Unknown skill opencod. Similar IDs:")
     expect((await Effect.runPromise(tool.execute({ id: "docs:remote", file: "reference/guide.md" }, context))).content).toBe("Remote reference.")
     expect(calls).toEqual([
       { name: "skill", input: { id: "docs:remote" } },
       { name: "skill", input: { id: "docs:cached" } },
-      { name: "skill", input: { id: "not-listed" } },
+      { name: "skill", input: { id: "docs:not-listed" } },
       { name: "skill", input: { id: "docs:remote" } },
       { name: "read", input: { path: "skill://docs:remote/reference/guide.md" } },
     ])
