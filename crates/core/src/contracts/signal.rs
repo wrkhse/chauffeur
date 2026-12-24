@@ -296,29 +296,8 @@ pub enum SignalKind {
     ModelSucceeded {
         model: ModelRef,
     },
-    /// A user prompt is about to continue a context that already holds a
-    /// measured reply: how large that context is and how long it sat idle.
-    ContextResumed {
-        /// The session's model, which the prompt will run on.
-        model: ModelRef,
-        /// The prompt's size at the context's latest reply, in tokens, as
-        /// the provider measured it.
-        context_tokens: u64,
-        /// The model's input window in tokens; 0 when the host does not know it.
-        #[serde(default)]
-        context_window: u64,
-        /// Seconds since the provider last read or wrote the context's prompt
-        /// cache: since its latest reply ended, or a later warming request.
-        idle_seconds: u64,
-        /// The prompt-cache lifetime the user set for this model in the
-        /// host, in seconds; without one, the provider's configured default.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        cache_seconds: Option<u64>,
-        available: Vec<AvailableModel>,
-    },
-    /// A session the user drives finished its turn, or paused it on a
-    /// question to the user, leaving its context in the provider's prompt
-    /// cache.
+    /// A session the user drives finished its turn, leaving its context in
+    /// the provider's prompt cache.
     ContextIdle {
         /// The session's model.
         model: ModelRef,
@@ -327,11 +306,6 @@ pub enum SignalKind {
         /// The model's input window in tokens; 0 when the host does not know it.
         #[serde(default)]
         context_window: u64,
-        /// The turn is waiting on the agent's own question to the user, not
-        /// finished: the context ends in an unanswered tool call, which a
-        /// warming request cannot send.
-        #[serde(default)]
-        awaiting_answer: bool,
         /// The model's prices at that size.
         #[serde(default)]
         prices: CachePrices,
@@ -488,9 +462,6 @@ impl SignalKind {
             SignalKind::ModelSucceeded { model } | SignalKind::ContextIdle { model, .. } => {
                 validate_model(model)
             }
-            SignalKind::ContextResumed {
-                model, available, ..
-            } => validate_model_error(model, "", "", available),
             SignalKind::IntegrationEvent { .. } => validate_integration_event(self),
             SignalKind::PermissionRequest {
                 action,

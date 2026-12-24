@@ -157,7 +157,7 @@ pub fn unavailable(reasonings: &[Reasoning], why: &str) -> Vec<(String, Reasonin
 }
 
 /// Which judge answers each ask, by its namespaced ID, such as
-/// `model-router/renew_context`. An ask without a route goes to
+/// `skill-exposure/choose`. An ask without a route goes to
 /// [`SYSTEM_ONE`] for a question and [`SYSTEM_TWO`] for a reasoning.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Routes(HashMap<String, String>);

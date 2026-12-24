@@ -12,7 +12,6 @@ import { installModelRouter } from "./model-router.js"
 import { installPermission } from "./permission.js"
 import { installRulebooks } from "./rulebooks.js"
 import { installRemoteSkills } from "./remote-skills.js"
-import { installRenewal } from "./renewal.js"
 import { installToolDescriptions } from "./tool-descriptions.js"
 import { followDaemonTexts, Texts } from "./texts.js"
 import { installToolResults } from "./tool-results.js"
@@ -24,9 +23,8 @@ export { ChauffeurRpc } from "./gate.js"
 const capabilities = Effect.gen(function* () {
   yield* installModelRouter
 
-  const warming = yield* installWarming
-  const renewal = yield* installRenewal(warming)
-  const exposure = yield* installExposure(renewal)
+  yield* installWarming
+  const exposure = yield* installExposure()
 
   yield* installPermission
   yield* installToolResults(exposure)

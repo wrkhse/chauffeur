@@ -32,8 +32,8 @@ pub struct ModelRouterConfig {
     /// posture applies.
     pub pick_confidence: Confidence,
     pub switch_back: SwitchBack,
-    /// When a prompt resumes a context whose prompt cache has expired.
-    pub renewal: Renewal,
+    /// Keeping an idle session's prompt cache warm.
+    pub warming: Warming,
     /// Options offered to System One, after ordering; keeps the choice small.
     pub max_candidates: usize,
     /// A usage limit that another model avoids.
@@ -66,9 +66,6 @@ pub struct RouterTexts {
     pub stay: Template,
     /// Whether the original limit has cleared: `{minutes}`, `{model}`, `{error}`.
     pub switch_back: Template,
-    /// Whether to renew a resumed context: `{model}`, `{idle_minutes}`,
-    /// `{cache_minutes}`, `{tokens}`, `{window}`, `{budget}`.
-    pub renew_context: Template,
 }
 
 impl RouterTexts {
@@ -91,18 +88,6 @@ impl RouterTexts {
                 &self.switch_back,
                 &["minutes", "model", "error"][..],
             ),
-            (
-                "texts.renew_context",
-                &self.renew_context,
-                &[
-                    "model",
-                    "idle_minutes",
-                    "cache_minutes",
-                    "tokens",
-                    "window",
-                    "budget",
-                ][..],
-            ),
         ] {
             template.check(field, allowed)?;
         }
@@ -121,87 +106,18 @@ pub struct SwitchBack {
     pub bar: Threshold,
 }
 
-/// Renewing a long context whose prompt cache has expired: a cheaper model
-/// summarizes it before the prompt runs on the agent's own model. Whether to
-/// is judged from facts, by the judge `judge.json` routes
-/// `model-router/renew_context` to.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct Renewal {
-    /// Seconds each provider keeps an unread prompt cache, by provider ID;
-    /// `*` for every other provider. A lifetime the user set for the model
-    /// in the host comes first.
-    pub cache_seconds: BTreeMap<String, u64>,
-    /// How long a context grows before renewing it pays.
-    pub budget: Budget,
-    /// Keeping an idle context's prompt cache warm, so renewal waits until
-    /// warming stops and the cache expires.
-    pub warming: Warming,
-    /// An idle session is renewed this long after its cache expires, so the
-    /// expiry has surely passed when it is judged: the last warming request
-    /// is timed from when its reply ended.
-    pub idle_margin_seconds: u64,
-    /// Preferred summary models as `provider/model`, offered before the fast
-    /// tier.
-    pub pins: Vec<String>,
-    /// Renew on a yes at this bar.
-    pub bar: Threshold,
-}
-
-/// The tokens a context may hold before it is worth renewing: a share of
-/// the model's window, never under `min_tokens` nor over `max_tokens`. A
-/// large window still renews at the ceiling; a small one renews sooner, but
-/// not so soon that a summary costs more than it saves.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct Budget {
-    /// Share of the context window, above 0 and at most 1.
-    pub share: f64,
-    pub min_tokens: u64,
-    pub max_tokens: u64,
-}
-
-impl Budget {
-    /// The budget for a `window`-token model; the ceiling when the window is
-    /// unknown (0).
-    #[must_use]
-    pub fn tokens(&self, window: u64) -> u64 {
-        if window == 0 {
-            return self.max_tokens;
-        }
-
-        #[expect(
-            clippy::cast_precision_loss,
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "a window is far below 2^52 and the share is positive"
-        )]
-        let share = (window as f64 * self.share).round() as u64;
-
-        share.clamp(self.min_tokens, self.max_tokens)
-    }
-
-    fn checked(self) -> Result<Self, String> {
-        if !(self.share > 0.0 && self.share <= 1.0) {
-            return Err("renewal.budget.share must be above 0 and at most 1".into());
-        }
-
-        if self.max_tokens == 0 || self.min_tokens > self.max_tokens {
-            return Err("renewal.budget needs max_tokens above 0 and min_tokens no larger".into());
-        }
-
-        Ok(self)
-    }
-}
-
 /// Warming sends a transient request on an idle session's context shortly
 /// before its prompt cache would expire, so the user's next prompt re-reads
 /// it at the cache price. It stops `max_seconds` after the session's own last
 /// request, and sooner when more warming would cost more than re-reading the
 /// context cold.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Warming {
+    /// Seconds each provider keeps an unread prompt cache, by provider ID;
+    /// `*` for every other provider. A lifetime the user set for the model
+    /// in the host comes first.
+    pub cache_seconds: BTreeMap<String, u64>,
     /// Warm for at most this long after the session's last request; 0 turns
     /// warming off.
     pub max_seconds: u64,
@@ -214,10 +130,25 @@ pub struct Warming {
 /// Longest a session may be kept warm.
 const MAX_WARMING_SECONDS: u64 = 24 * 60 * 60;
 
-/// Longest an expired idle session waits to be renewed.
-const MAX_IDLE_MARGIN_SECONDS: u64 = 60 * 60;
-
 impl Warming {
+    /// How long `provider` keeps an unread prompt cache.
+    #[must_use]
+    pub fn cache_seconds(&self, provider: &str) -> u64 {
+        self.cache_seconds
+            .get(provider)
+            .or_else(|| self.cache_seconds.get("*"))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// How long a model on `provider` keeps an unread prompt cache: the
+    /// lifetime the user `set` for it in the host, else the provider's.
+    #[must_use]
+    pub fn lifetime(&self, provider: &str, set: Option<u64>) -> u64 {
+        set.filter(|seconds| *seconds > 0)
+            .unwrap_or_else(|| self.cache_seconds(provider))
+    }
+
     /// How often to warm a `context_tokens` context whose provider keeps an
     /// unread cache for `cache_seconds`, and how many times, at `prices`.
     /// `None` when warming is off or would not pay.
@@ -257,54 +188,15 @@ impl Warming {
     }
 
     fn checked(self) -> Result<Self, String> {
+        if !self.cache_seconds.contains_key("*") {
+            return Err("warming.cache_seconds needs a `*` entry for other providers".into());
+        }
+
         if self.max_seconds > MAX_WARMING_SECONDS {
             return Err(format!(
-                "renewal.warming.max_seconds is at most {MAX_WARMING_SECONDS}"
+                "warming.max_seconds is at most {MAX_WARMING_SECONDS}"
             ));
         }
-
-        Ok(self)
-    }
-}
-
-impl Renewal {
-    /// How long `provider` keeps an unread prompt cache.
-    #[must_use]
-    pub fn cache_seconds(&self, provider: &str) -> u64 {
-        self.cache_seconds
-            .get(provider)
-            .or_else(|| self.cache_seconds.get("*"))
-            .copied()
-            .unwrap_or_default()
-    }
-
-    /// How long a model on `provider` keeps an unread prompt cache: the
-    /// lifetime the user `set` for it in the host, else the provider's.
-    #[must_use]
-    pub fn lifetime(&self, provider: &str, set: Option<u64>) -> u64 {
-        set.filter(|seconds| *seconds > 0)
-            .unwrap_or_else(|| self.cache_seconds(provider))
-    }
-
-    fn checked(mut self) -> Result<Self, String> {
-        if !self.cache_seconds.contains_key("*") {
-            return Err("renewal.cache_seconds needs a `*` entry for other providers".into());
-        }
-
-        if self.pins.len() > MAX_PINS || self.pins.iter().any(|pin| !pin.contains('/')) {
-            return Err(format!(
-                "renewal.pins holds at most {MAX_PINS} provider/model entries"
-            ));
-        }
-
-        if self.idle_margin_seconds > MAX_IDLE_MARGIN_SECONDS {
-            return Err(format!(
-                "renewal.idle_margin_seconds is at most {MAX_IDLE_MARGIN_SECONDS}"
-            ));
-        }
-
-        self.budget = self.budget.checked()?;
-        self.warming = self.warming.checked()?;
 
         Ok(self)
     }
@@ -373,7 +265,7 @@ impl ModelRouterConfig {
         self.lasting = self.lasting.checked("lasting")?;
         self.unusable = self.unusable.checked("unusable")?;
         self.texts = self.texts.checked()?;
-        self.renewal = self.renewal.checked()?;
+        self.warming = self.warming.checked()?;
 
         Ok(self)
     }
@@ -495,6 +387,8 @@ mod tests {
         assert!((config.pick_confidence.value() - 0.2).abs() < f32::EPSILON);
         assert_eq!(config.switch_back.after_seconds, 300);
         assert_eq!(config.max_candidates, 8);
+        assert_eq!(config.warming.max_seconds, 3600);
+        assert_eq!(config.warming.cache_seconds("anthropic"), 300);
         assert_eq!(config.limit.messages.len(), 14);
         assert_eq!(config.lasting.messages.len(), 10);
         assert_eq!(config.lasting.types.len(), 8);
@@ -588,6 +482,11 @@ mod tests {
                 r#"{ "limit": { "messages": [" "] } }"#,
                 "empty word",
             ),
+            (
+                "warming-max",
+                r#"{ "warming": { "max_seconds": 86401 } }"#,
+                "warming.max_seconds",
+            ),
         ];
 
         for (name, json, expected) in cases {
@@ -597,6 +496,26 @@ mod tests {
             assert!(error.contains(expected), "{name}: {error}");
             std::fs::remove_file(path).unwrap();
         }
+    }
+
+    #[test]
+    fn warming_needs_a_default_cache_lifetime() {
+        let defaults = ModelRouterConfig::default();
+        let warming = Warming {
+            cache_seconds: std::collections::BTreeMap::new(),
+            ..defaults.warming.clone()
+        };
+        let config = ModelRouterConfig {
+            warming,
+            ..defaults
+        };
+
+        assert!(
+            config
+                .checked()
+                .unwrap_err()
+                .contains("warming.cache_seconds")
+        );
     }
 
     #[test]

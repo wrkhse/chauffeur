@@ -63,9 +63,7 @@
     ],
     "escalate": null
   },
-  "routes": {
-    "model-router/renew_context": "facts"
-  },
+  "routes": {},
   "system_two": {
     "enabled": false,
     "profiles": {

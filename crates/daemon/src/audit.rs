@@ -137,32 +137,15 @@ fn detail(kind: &SignalKind) -> String {
             ..
         } => format!("{source} {kind}: {summary}"),
         SignalKind::ModelSucceeded { model } => model.key(),
-        SignalKind::ContextResumed {
-            model,
-            context_tokens,
-            idle_seconds,
-            cache_seconds,
-            ..
-        } => format!(
-            "{} {context_tokens} tokens, idle {idle_seconds}s{}",
-            model.key(),
-            cached_for(*cache_seconds)
-        ),
         SignalKind::ContextIdle {
             model,
             context_tokens,
             cache_seconds,
-            awaiting_answer,
             ..
         } => format!(
-            "{} {context_tokens} tokens{}{}",
+            "{} {context_tokens} tokens{}",
             model.key(),
-            cached_for(*cache_seconds),
-            if *awaiting_answer {
-                ", awaiting an answer"
-            } else {
-                ""
-            }
+            cached_for(*cache_seconds)
         ),
         SignalKind::TurnEnd { summary, .. } => summary.clone(),
         SignalKind::Rulebook {

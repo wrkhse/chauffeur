@@ -1,9 +1,6 @@
 //! Model router: when a usage limit is hit, System One picks an equivalent
 //! model from the same tier, or decides to stay. Later, System One may switch
 //! the agent back to the model it left once the limit has likely cleared.
-//! When a prompt resumes a long context whose prompt cache has expired, it
-//! asks whether a cheaper model should summarize the context first; the
-//! shipped `judge.json` has the facts judge answer that.
 //! Run it as `Judging::new(ModelRouter::new(providers, config))`.
 
 mod config;
@@ -12,9 +9,7 @@ mod provider;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-pub use config::{
-    Budget, ErrorWords, MAX_CANDIDATES, ModelRouterConfig, Renewal, SwitchBack, Warming,
-};
+pub use config::{ErrorWords, MAX_CANDIDATES, ModelRouterConfig, SwitchBack, Warming};
 pub use provider::{MAX_TIER_ROWS, Provider, Rating, Tier, TierEntry, TierTable};
 
 use chauffeur_core::judgment::strategy;
@@ -28,8 +23,6 @@ pub const ID: &str = "model-router";
 pub const STAY: &str = "stay";
 const QUESTION: &str = "choice";
 const SWITCH_BACK: &str = "switch_back";
-/// The renewal question; `judge.json` routes `model-router/renew_context`.
-pub const RENEW_CONTEXT: &str = "renew_context";
 const MAX_TRACKED_AGENTS: usize = 256;
 const MAX_ERROR_CHARS: usize = 200;
 
@@ -376,160 +369,40 @@ impl ModelRouter {
         Some(strategy::single(question, bar).map(Verdict::SwitchBack))
     }
 
-    /// When a prompt resumes a context, whether a cheaper model should
-    /// summarize it first. The question carries its facts, so a judge that
-    /// decides from facts can answer it as well as a model can. Nothing is
-    /// asked for a session already on a fast-tier or last-resort model, nor
-    /// when no cheaper model is available to write the summary.
-    fn renewal(&self, signal: &Signal) -> Option<Judgment<Verdict>> {
-        let SignalKind::ContextResumed {
-            model,
-            context_tokens,
-            context_window,
-            idle_seconds,
-            cache_seconds,
-            available,
-        } = &signal.kind
-        else {
-            return None;
-        };
-
-        // A cheap model re-reads its context cheaply: OpenCode compacts it
-        // the usual way, when the window fills.
-        if self.current_tier(model) == Some(Tier::Fast) || self.config.is_last_resort(model) {
-            return None;
-        }
-
-        let summarizer = self.summarizer(&signal.agent_id, model, available)?;
-        let cache_seconds = self
-            .config
-            .renewal
-            .lifetime(&model.provider, *cache_seconds);
-        let budget = self.config.renewal.budget.tokens(*context_window);
-        let fact = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
-        let mut facts = Facts::from([
-            ("idle_seconds".to_string(), fact(*idle_seconds)),
-            ("cache_seconds".to_string(), fact(cache_seconds)),
-            ("context_tokens".to_string(), fact(*context_tokens)),
-            ("context_budget".to_string(), fact(budget)),
-        ]);
-
-        // An unknown window is no fact: a rule that reads it leaves the
-        // question unanswered rather than judging against zero.
-        if *context_window > 0 {
-            facts.insert("context_window".into(), fact(*context_window));
-        }
-
-        let question = Question {
-            id: RENEW_CONTEXT.into(),
-            instructions: self.config.texts.renew_context.render(&[
-                ("model", &model.key()),
-                ("idle_minutes", &(idle_seconds / 60).to_string()),
-                ("cache_minutes", &(cache_seconds / 60).to_string()),
-                ("tokens", &context_tokens.to_string()),
-                (
-                    "window",
-                    &if *context_window > 0 {
-                        context_window.to_string()
-                    } else {
-                        "unknown".to_string()
-                    },
-                ),
-                ("budget", &budget.to_string()),
-            ]),
-            kind: QuestionKind::Noul,
-            facts,
-            second_opinion: Default::default(),
-        };
-
-        Some(
-            strategy::single(question, self.config.renewal.bar.yes())
-                .map(move |renew| Verdict::Renew(renew.then_some(summarizer))),
-        )
-    }
-
     /// When a session goes idle, whether to keep its prompt cache warm, and
-    /// how, and when to ask about renewing it once the cache has expired.
-    /// Decided from the model's cache lifetime, its prices and the context's
-    /// size, with no question. A provider the agent hit a usage limit on is
-    /// not warmed. A context over its budget, on a model that is neither
-    /// fast-tier nor a last resort, is renewed once the cache expires, so
-    /// input other than a prompt, which no hook sees before it runs, never
-    /// re-reads it cold. A context awaiting the answer to the agent's
-    /// question is never warmed: it ends in an unanswered tool call.
+    /// how. Decided from the model's cache lifetime, its prices and the
+    /// context's size, with no question. A provider the agent hit a usage
+    /// limit on is not warmed.
     fn idle(&self, signal: &Signal) -> Option<Judgment<Verdict>> {
         let SignalKind::ContextIdle {
             model,
             context_tokens,
-            context_window,
-            awaiting_answer,
             prices,
             cache_seconds,
+            ..
         } = &signal.kind
         else {
             return None;
         };
 
-        let renewal = &self.config.renewal;
-        let lifetime = renewal.lifetime(&model.provider, *cache_seconds);
+        let warming = &self.config.warming;
+        let lifetime = warming.lifetime(&model.provider, *cache_seconds);
         let limited = self
             .exhausted
             .get(&signal.agent_id)
             .is_some_and(|providers| providers.contains(&model.provider));
-        let warm = if limited || *awaiting_answer {
+        let warm = if limited {
             None
         } else {
-            renewal.warming.plan(lifetime, *context_tokens, *prices)
+            warming.plan(lifetime, *context_tokens, *prices)
         };
-        let renews = self.current_tier(model) != Some(Tier::Fast)
-            && !self.config.is_last_resort(model)
-            && *context_tokens >= renewal.budget.tokens(*context_window);
-        let renew_after = renews.then(|| {
-            let warmed = warm.map_or(0, |(every, times)| every * u64::from(times));
 
-            lifetime + warmed + renewal.idle_margin_seconds
-        });
-
-        (warm.is_some() || renew_after.is_some())
-            .then(|| Judgment::done(Verdict::Idle { warm, renew_after }))
-    }
-
-    /// The model to write a summary for an agent on `current`: a pinned
-    /// summary model, else a fast-tier model on the agent's own provider,
-    /// then on another provider you use directly, recommended first, else a
-    /// last-resort model such as a free one. Never a blacklisted model, nor
-    /// one on a provider the agent hit a usage limit on.
-    fn summarizer(
-        &self,
-        agent_id: &str,
-        current: &ModelRef,
-        available: &[chauffeur_core::AvailableModel],
-    ) -> Option<ModelRef> {
-        let exhausted = self.exhausted.get(agent_id);
-        let usable: Vec<ModelRef> = self
-            .expanded(available)
-            .into_iter()
-            .filter(|model| !self.config.is_blacklisted(model))
-            .filter(|model| exhausted.is_none_or(|providers| !providers.contains(&model.provider)))
-            .collect();
-        let pinned = self.config.renewal.pins.iter().find_map(|pin| {
-            usable.iter().find(|model| {
-                format!("{}/{}", model.provider, model.model) == *pin || model.key() == *pin
+        warm.map(|(every_seconds, times)| {
+            Judgment::done(Verdict::Idle {
+                every_seconds,
+                times,
             })
-        });
-        let fast = || {
-            usable
-                .iter()
-                .filter(|model| self.tier(model) == Some(Tier::Fast))
-                .min_by_key(|model| (model.provider != current.provider, !self.recommended(model)))
-        };
-        let free = || {
-            usable
-                .iter()
-                .find(|model| self.config.is_last_resort(model))
-        };
-
-        pinned.or_else(fast).or_else(free).cloned()
+        })
     }
 
     /// Return to the model left behind, forgetting the failover.
@@ -694,15 +567,9 @@ pub enum Verdict {
     },
     /// Whether to return to the model the agent left.
     SwitchBack(bool),
-    /// The model to summarize the resumed context with, or `None` to leave
-    /// the context as it is.
-    Renew(Option<ModelRef>),
-    /// Keep the idle context's prompt cache warm, every so many seconds and
-    /// how many times, and ask about renewing it so many seconds from now.
-    Idle {
-        warm: Option<(u64, u32)>,
-        renew_after: Option<u64>,
-    },
+    /// Keep the idle context's prompt cache warm every so many seconds, for
+    /// so many times.
+    Idle { every_seconds: u64, times: u32 },
 }
 
 /// The model a failover judgment picked. A failed or unsure judgment falls
@@ -788,7 +655,6 @@ impl Judged for ModelRouter {
 
                 self.switch_back(signal, model.as_ref())
             }
-            SignalKind::ContextResumed { .. } => self.renewal(signal),
             SignalKind::ContextIdle { .. } => self.idle(signal),
             SignalKind::ToolResult { .. }
             | SignalKind::PermissionRequest { .. }
@@ -824,20 +690,15 @@ impl Judged for ModelRouter {
                 }]
             }
             Verdict::SwitchBack(true) => self.return_to_origin(&agent_id),
-            Verdict::SwitchBack(false) | Verdict::Renew(None) => Vec::new(),
-            Verdict::Renew(Some(model)) => vec![Effect::Compact { agent_id, model }],
-            Verdict::Idle { warm, renew_after } => warm
-                .map(|(every_seconds, times)| Effect::Warm {
-                    agent_id: agent_id.clone(),
-                    every_seconds,
-                    times,
-                })
-                .into_iter()
-                .chain(renew_after.map(|after_seconds| Effect::RenewWhenIdle {
-                    agent_id,
-                    after_seconds,
-                }))
-                .collect(),
+            Verdict::SwitchBack(false) => Vec::new(),
+            Verdict::Idle {
+                every_seconds,
+                times,
+            } => vec![Effect::Warm {
+                agent_id,
+                every_seconds,
+                times,
+            }],
         }
     }
 }

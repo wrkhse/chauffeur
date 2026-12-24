@@ -27,7 +27,7 @@ document describes the current architecture.
 | Ephemeral enhancements                                                                                                                              | not yet built |
 | Code Mode tool surfacing, skill-list removal, audit log, child-session inheritance                                                                  | built         |
 | Configured remote skill sources: cheap change checks, shared parsing, files fetched on attach                                                     | built         |
-| Generic judges (System One, System Two, and the deterministic facts judge) with per-question routes; context renewal on a cold resume             | built         |
+| Generic judges (System One, System Two, and the deterministic facts judge) with per-question routes                                                 | built         |
 
 ## Three planes
 
@@ -226,9 +226,7 @@ new effect and no adapter change:
 | `namespaces` | withholds or restores whole Code Mode namespaces in this session                                                                                                                                                                       | tool exposure (Code Mode trimming)                     |
 | `context`    | adds skills (the host resolves their bodies) and text to the conversation, at a `delivery`: `prompt` (with the user message being admitted), `steer` (the running turn), `resume` (wakes an idle agent), or `wait` (for the next turn) | skill exposure, tool exposure (Code Mode notes), rules |
 | `gate`       | delivers or withholds the integration event being gated                                                                                                                                                                                | event gate                                             |
-| `compact`    | compacts the context before the prompt being admitted, with the named model writing the summary; the agent keeps its own model                                                                                                         | model router (context renewal)                         |
-| `warm` | keeps the idle context's prompt cache warm: a transient request every so many seconds, at most so many times | model router (session warming) |
-| `renew_when_idle` | asks again whether to renew the context once its cache has expired, if the agent is still idle then or still waiting on its question to the user | model router (context renewal) |
+| `warm`       | keeps the idle context's prompt cache warm: a transient request every so many seconds, at most so many times                                                                                                                           | model router (session warming)                         |
 
 Every `context` delivery lands in history at the tail, so the cached prefix
 stays intact. Ephemeral context, appended to one request in the `context` hook,
@@ -381,7 +379,7 @@ come first in that prefix.
 
 | Capability                  | Question                                                                                                                                                               | Triggered by                                                          | Effect                                               | Status |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------- | ------ |
-| Model router                | switch, and to which same-tier model, or stay? has the limit on the model left behind cleared? should a cheaper model summarize this cold context first? (facts judge)   | model usage-limit error; user message after a switch; context resumed | decision; compaction                                 | built  |
+| Model router                | switch, and to which same-tier model, or stay? has the limit on the model left behind cleared? should the idle context's cache be kept warm?                              | model usage-limit error; user message after a switch; context idle    | decision; warm                                       | built  |
 | Permission / skill contract | each matching contract's typed question                                                                                                                                | permission request                                                    | decision                                             | built  |
 | Skill exposure              | none by default: the closest skills are listed for the agent to load; with `pick: judge`, does the request need each offered skill? (fan-out) is the agent using a generic approach where a skill fits?                                                          | user message; tool result and turn end; `ask_chauffeur`               | persistent                                           | built  |
 | Tool exposure               | will the task need this tool group? does the latest request need a hidden group now? which hidden groups and Code Mode namespaces cover the agent's request? (fan-out) | first user message of a context; later user messages; `ask_chauffeur` | tool set; Code Mode note                             | built  |
@@ -704,10 +702,7 @@ lists models in: Fable and Astra, Opus `#high` and Sol `#high`, Opus `#low`
 and Terra `#high`. A table may recommend at most one model per tier, which
 loading checks, so your `providers/<provider>.json` cannot bring back a
 choice by host order. Sonnet is Efficient but not recommended, so it comes
-after Opus `#low`. Luna is Fast at every variant, `#max` included. Only
-Fast models write summaries, and only a session on a Fast or last-resort
-model is left to the host's own compaction; an Efficient session is renewed
-like any other.
+after Opus `#low`. Luna is Fast at every variant, `#max` included.
 
 Excluded: `*-fast`, Claude generation 4 (`claude-*-4`, `claude-*-4-*`), and
 `gpt-5*`, `gpt-4*`.
@@ -767,101 +762,16 @@ a trade-off against the cache: Jev judges the fact far better. At P ≥ 0.7 and
 confidence ≥ 0.4 the adapter switches back before the prompt runs. A model the
 user picked themselves forgets the origin.
 
-**Context renewal.** A prompt that continues a context with a measured reply
-first sends `context_resumed`: the session's model, the prompt size at that
-reply (input, cache read and write, output, reasoning, as OpenCode measures
-it), the model's window, the seconds since the provider last touched its
-prompt cache (that reply's end, or a later warming request), and the host's
-models. A session already on a fast-tier or last-resort model is left alone:
-re-reading its context costs little, and OpenCode compacts it the usual way
-when the window fills. Otherwise the router picks a summary model: a `renewal.pins` entry, else a
-fast-tier model on the agent's own provider, then on another provider used
-directly (recommended first), else a last-resort free model; never a
-blacklisted one, nor one on a provider the agent hit a limit on. With none,
-nothing is asked. Otherwise it asks `renew_context`, carrying the facts
-`idle_seconds`, `cache_seconds` (the model's `cache.ttl` as the user set it in
-OpenCode, a variant's first, which the adapter reads from the host's models
-and sends as `cache_seconds`; without one, `renewal.cache_seconds` per
-provider: Anthropic 300, as OpenCode writes 5-minute caches by default;
-OpenAI 1800, its shortest default lifetime; DeepSeek 3600, whose disk cache
-lasts hours; others 300),
-`context_tokens`, `context_budget`, and `context_window` when the host knows
-it. The budget (`renewal.budget`) is a share of the window (0.215) kept
-between a floor (50,000 tokens) and a ceiling (100,000): a 1M-token window
-renews at 100k, a 350k one at about 75k, a 200k one at 50k, and an unknown
-one at the ceiling. Re-reading a cold context costs its whole length at the
-cache-write rate, while a summary leaves about 30k (system prompt and tools,
-the summary, and OpenCode's verbatim tail of at most 15k), so renewal saves
-money from about 40k up. The floor matches the smallest trigger Anthropic's
-own compaction accepts, and the ceiling keeps the summary request under
-100k tokens, where Claude Haiku 5.5's price rises fivefold.
-The shipped `judge.json` routes the question to the facts judge, whose
-`skills/facts/renew-context.js` renews when
-idle at least the cache lifetime and the context at least the budget. A yes
-is a `compact` effect. The adapter queues
-OpenCode's compaction ahead of the prompt (`session.compact`, which runs
-before waiting prompts), treats the prompt as the first of a new context, and
-in OpenCode's `compaction` hook (if it starts within 2 minutes; a later
-compaction is OpenCode's own, on the session's model) has the summary model
-write the summary in a
-temporary child session (`session.create` on that model, `session.generate`,
-then `session.remove`), so the request carries the provider's session sign-in,
-such as a subscription plugin's, which a bare `generate.text` does not. The
-summary covers the older transcript (tool output clipped to 1,250
-characters, oldest exchanges dropped to fit the summary model's window, an
-earlier summary always kept) with OpenCode's template, from
-`hosts/opencode.json` `compaction`. OpenCode keeps its recent exchanges
-verbatim beside it. The session's own model never changes, so the prompt runs
-on it. A summary that fails, times out (3 minutes), or skips the template
-leaves the compaction to OpenCode's own model; a failed decision leaves the
-context as it is. A summary request that fails (a usage limit, an empty
-balance, a spent free allowance) has the adapter pass over that provider for
-an hour, kept in plugin storage: its models go to the engine as unusable in
-later `context_resumed` signals, so the router picks a summary model
-elsewhere. A summary that skips the template passes over nothing.
-
-Input other than a prompt, such as an integration's synthetic message, a
-finished shell's notice or a subagent's reply, wakes a session without any hook
-OpenCode runs before the model request: OpenCode promotes it and sends the
-request within milliseconds of the wake, so a compaction queued then only runs
-after the cold re-read. Such a session is renewed while it is still idle
-instead. At a turn's end, the router answers `context_idle` for a context at
-least its budget, on a model neither fast-tier nor a last resort, with a
-`renew_when_idle` effect: `after_seconds` is the cache lifetime, plus the
-warming span (`every_seconds × times`), plus `renewal.idle_margin_seconds`
-(60), as the last warming request is timed from its reply's end. The adapter
-waits that long, unless the session's next execution starts first, then sends
-`context_resumed` as for a prompt; a yes queues the compaction on the idle
-session, which runs no model turn, so whatever input comes next finds a
-renewed context. A warming request that misses the cache stops warming and
-moves the renewal up to the cache lifetime and margin after the cache was last
-read. A timer does not survive a restart of OpenCode: a session
-idle across one is renewed by its next prompt.
-
-A turn paused on the agent's question to the user goes cold the same way, and
-the answer reaches the model as a tool result, with no hook before it. When
-OpenCode opens the question tool's form (`form.created`, `metadata.kind`
-`question`), the adapter sends `context_idle` with `awaiting_answer`. The step
-that asked is not measured until its tools finish, so the size is the latest
-measured reply before it; a question in a session's first turn is not
-reported. Such a context is never warmed, as it ends in an unanswered tool
-call, so `renew_when_idle` comes after the cache lifetime and margin alone. The
-answer, or the form's cancellation, stops the timer. When it fires, the
-adapter sends `context_resumed` with the time since the question; on a yes it
-interrupts the turn, which cancels the form and sends no request, queues the
-compaction, and once it is done sends a synthetic message
-(`renewal.withdrawn_question` in the host texts) telling the agent to ask the
-same questions again, so the answer reaches the renewed context.
-
 **Session warming.** When a session the user drives finishes a turn, the
 adapter sends `context_idle`: the session's model, its context size and the
 model's window, and the model's prices at that size (the host's price tier the context reaches, in
 millionths of a dollar per million tokens), and the model's `cache.ttl` when
-the user set one. The router answers with no
-question: a `warm` effect asking for a transient request every
-`cache_seconds - renewal.warming.lead_seconds` (60), so Anthropic every 4
+the user set one; without one, `warming.cache_seconds` per provider
+(Anthropic 300, OpenAI 1800, DeepSeek 3600, others 300). The router answers
+with no question: a `warm` effect asking for a transient request every
+`cache_seconds - warming.lead_seconds` (60), so Anthropic every 4
 minutes (once, at 59, with a 1-hour `cache.ttl`) and OpenAI every 29, for as many times as fit within
-`renewal.warming.max_seconds` (3600) of the turn's end and as pay for
+`warming.max_seconds` (3600) of the turn's end and as pay for
 themselves. A warming request reads the context at the cache-read price, and a
 prompt after the cache expired pays the cache-write price instead, so warming
 stops once its reads would cost more than that difference: 14 times on Claude
@@ -879,8 +789,7 @@ edits the request must do the same: one that adds system text only on
 rewrites the whole context instead of reading it. A warming request that wrote
 more of the cache than it read stops the session's warming and does not count
 as a warm. Once warming stops, the cache expires on its own, and the next
-prompt's `context_resumed` measures idle time from the last warming request
-that read the cache. Leave OpenCode's own `warming`
+prompt re-reads it at full price. Leave OpenCode's own `warming`
 setting off, or both warm the session.
 
 ## Coupling
@@ -962,17 +871,8 @@ Installed as a package, it also registers the hand-over skills in
   metadata: `delivery: "steer"`, `resume: true`, or `resume: false`. The
   `execute.after` hook waits at most 3 s.
 - **`gate`:** the `chauffeur.gate` plugin RPC's reply.
-- **`compact`:** `session.compact` from the prompt hook, before admission,
-  or on an idle session once its `renew_when_idle` delay passes, and
-  `session.hook("compaction")` sets the hook's `result` to the summary the
-  effect's model wrote in a temporary child session, only for a compaction
-  Chauffeur queued.
 - **`warm`:** `session.generate` with the keep-alive prompt, until the
   session's next request of its own.
-- **`renew_when_idle`:** a timer in the plugin, cancelled by the session's
-  next `session.execution.started`, or for an open question by its
-  `form.replied` or `form.cancelled`; for a question, `session.interrupt`,
-  `session.compact`, then `session.synthetic` asking the agent to ask again.
 - **Skill loading:** a `skill` deny rule on every agent via `agent.transform`.
 
 ## Workspace
