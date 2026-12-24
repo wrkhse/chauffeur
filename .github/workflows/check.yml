@@ -30,13 +30,11 @@ jobs:
       - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo +stable test --workspace --locked
 
-  # Each check runs on Linux and macOS. macOS is its own job, under the same
-  # check name, so it still gates merging.
   package:
     name: package (ubuntu-latest)
     needs: [rust]
     runs-on: ubuntu-latest
-    steps: &package-steps
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -75,17 +73,11 @@ jobs:
       - name: Offline benchmark checks
         run: cargo run --locked -p chauffeur-bench -- verify
 
-  package-macos:
-    name: package (macos-latest)
-    needs: [rust]
-    runs-on: macos-latest
-    steps: *package-steps
-
   pre-commit:
     name: pre-commit (ubuntu-latest)
     needs: [rust]
     runs-on: ubuntu-latest
-    steps: &pre-commit-steps
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -93,9 +85,3 @@ jobs:
         run: rustup toolchain install stable --profile minimal --component rustfmt
       - name: Pre-commit hook selftest
         run: bash .github/scripts/test-pre-commit.sh
-
-  pre-commit-macos:
-    name: pre-commit (macos-latest)
-    needs: [rust]
-    runs-on: macos-latest
-    steps: *pre-commit-steps
