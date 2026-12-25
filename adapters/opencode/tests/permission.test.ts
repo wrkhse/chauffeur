@@ -13,6 +13,7 @@ function permissionHost(hooks: Hooks) {
   return fakeHost({
     location: { project: { canonical: "/projects/chauffeur" } },
     permission: { hook: hooks.register },
+    tool: { hook: hooks.register },
     session: {
       context: () => Effect.succeed([
         { type: "user", text: "Fix the failing test", metadata: {} },
@@ -64,6 +65,7 @@ test("the agent's reason is the host's message, else what it said just before th
   const host = fakeHost({
     location: { project: { canonical: "/projects/chauffeur" } },
     permission: { hook: hooks.register },
+    tool: { hook: hooks.register },
     session: {
       context: () => Effect.succeed([
         { type: "user", text: "Compare with main", metadata: {} },
@@ -81,6 +83,31 @@ test("the agent's reason is the host's message, else what it said just before th
   expect(sent.map((entry) => entry.kind)).toMatchObject([
     { request: "I will read the main worktree for the reference implementation.", workspace: "/projects/chauffeur" },
     { request: "Read outside the project" },
+  ])
+})
+
+test("a shell request carries the call it comes from, matched by its ID", async () => {
+  const hooks = new Hooks()
+  const sent: Signal[] = []
+  const plugin = await install(installPermission, permissionHost(hooks), replying(sent, []))
+  const ask = (id: string, action = "shell") => hooks.emit("evaluate", { sessionID, action, resources: ["ls"], effect: "ask", source: { type: "tool", messageID: "msg", id } })
+
+  await hooks.emit("execute.before", { tool: "shell", id: "call_1", input: { command: "H=$(mktemp -d); ls", workdir: "/tmp/run" } })
+  await hooks.emit("execute.before", { tool: "shell", id: "call_2", input: { command: "ls" } })
+  await hooks.emit("execute.before", { tool: "shell", id: "call_3", input: { command: "x".repeat(16_385) } })
+  await hooks.emit("execute.before", { tool: "read", id: "call_4", input: { path: "a.ts" } })
+
+  for (const id of ["call_1", "call_2", "call_3", "call_4"]) await ask(id)
+
+  await ask("call_1", "external_directory")
+  await plugin.close()
+
+  expect(sent.map(({ kind }) => kind.type === "permission_request" ? kind.call : null)).toEqual([
+    { command: "H=$(mktemp -d); ls", workdir: "/tmp/run" },
+    { command: "ls", workdir: "" },
+    undefined,
+    undefined,
+    undefined,
   ])
 })
 
@@ -218,6 +245,7 @@ test("a stalled history lookup cannot hang permission evaluation forever", async
   const host = fakeHost({
     location: { project: { canonical: "/projects/chauffeur" } },
     permission: { hook: hooks.register },
+    tool: { hook: hooks.register },
     session: { context: () => Effect.never },
   })
 

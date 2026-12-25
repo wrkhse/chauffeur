@@ -61,8 +61,8 @@ Your backstop may be `backstop.js` instead (not both): its default export
 holds the same fields, and may add `check(facts)` for what a substring cannot
 say. It returns `"block"`, `"confirm"` or `null`, and runs after the lists on
 every permission request, with the request's `action`, `resources` (each
-`requested` and `resolved`), `request`, `workspace`, `user_requests` and
-`host_decision`. A check that throws, runs past 50 ms or returns anything else
+`requested` and `resolved`), `request`, `workspace`, `user_requests`,
+`host_decision`, and a shell call's `command` and `workdir`. A check that throws, runs past 50 ms or returns anything else
 asks the user. For example, [`backstop-example.js`](backstop-example.js) blocks a recursive
 `rm` (`-r`, `-R`, `-f -r` or `--recursive`, however spelled) naming any absolute
 or home path outside the workspace, or any path through `..` (a sibling such
@@ -200,7 +200,7 @@ export default {
 `facts` holds what the `when` gates read: `tools_called` (in the rule's
 `history` window), `hooks`, `status`, `source` and `session_kind`; for a tool
 result, `tool`, `ok`, `input`, `result` (clipped, both ends kept) and
-`workspace`, and for a shell call also `commands` and `workdir` (see below); at a turn
+`workspace`, and for a shell call also `command`, `commands` and `workdir` (see below); at a turn
 end, `user_request`, `summary` and `todos` (`none`, `open` or `done`). `when.tools`
 and `when.history` stay data, and the other `when` gates still work beside
 `admit`. Each call runs in a fresh QuickJS sandbox with no I/O and no imports,
@@ -258,7 +258,11 @@ export default {
 `resolved`), `request`, `workspace`, `user_requests`, `host_decision`,
 `evidence` (`resource_present`, `resource_within_workspace`,
 `resource_named_by_user`) and, for a shell request, `commands`, read from
-each resource as for rules. The shell read and write guards decide in code:
+each resource as for rules, plus `command`, the whole line the agent ran, and
+`workdir`, the folder it named (each empty when the host did not report it).
+The write guard uses them to leave scratch files alone: a relative path in a
+call that runs under `/tmp`, or one below a variable the line sets from
+`mktemp`. The shell read and write guards decide in code:
 a printer given a project file (its output not redirected into a file), or a
 script write into one (`sed -i`, a redirect, `tee`), is denied; a command with
 neither, and nothing code cannot read, is left alone. What code cannot read

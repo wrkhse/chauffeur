@@ -288,6 +288,12 @@ fn hand_rolled_patch_needs_a_project_file_written() {
             ("perl -MList::Util script.pl src/lib.rs", false),
             ("perl -0pi -e 's/a/b/' src/lib.rs", true),
             ("sed -Ei s/a/b/ src/lib.rs", true),
+            (
+                "perl -e 'exec @ARGV' qemu-system-aarch64 -initrd boot/initrd.gz",
+                false,
+            ),
+            ("H=$(mktemp -d); echo x > $H/a.json", false),
+            ("H=src; echo x > $H/a.json", true),
             ("echo x > results.json", false),
             ("echo x > output.txt", false),
             ("echo x > logs/run.md", false),
