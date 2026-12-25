@@ -605,10 +605,7 @@ fn signal_facts(kind: &SignalKind) -> serde_json::Value {
             let shell = matches!(tool.as_str(), "shell" | "bash")
                 .then(|| chauffeur_core::shell::tool_command(input))
                 .flatten();
-            let (commands, workdir) = shell.map_or_else(
-                || (Vec::new(), None),
-                |(line, workdir)| (chauffeur_core::shell::commands(&line), workdir),
-            );
+            let (command, workdir) = shell.unwrap_or_default();
             serde_json::json!({
                 "trigger": Trigger::ToolResult,
                 "tool": tool,
@@ -616,7 +613,8 @@ fn signal_facts(kind: &SignalKind) -> serde_json::Value {
                 "input": input,
                 "result": evidence,
                 "workspace": workspace,
-                "commands": commands,
+                "commands": chauffeur_core::shell::commands(&command),
+                "command": command,
                 "workdir": workdir,
                 "session_kind": SessionKind::of(*subagent),
             })

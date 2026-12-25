@@ -57,6 +57,7 @@ try {
   const host = fakeHost({
     location: { project: { canonical: "/probe" } },
     permission: { hook: hooks.register },
+    tool: { hook: hooks.register },
     session: { context: () => Effect.succeed([{ type: "user", text: "Inspect the repository", metadata: {} }]) },
   })
 

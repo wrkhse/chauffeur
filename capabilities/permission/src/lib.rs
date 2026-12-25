@@ -292,6 +292,7 @@ fn facts(request: &SignalKind) -> serde_json::Value {
         workspace,
         user_requests,
         host_decision,
+        call,
     } = request
     else {
         return serde_json::Value::Null;
@@ -309,6 +310,8 @@ fn facts(request: &SignalKind) -> serde_json::Value {
         "host_decision": host_decision,
         "evidence": evidence::collect(request),
         "commands": commands(action, resources),
+        "command": call.command,
+        "workdir": call.workdir,
     })
 }
 
@@ -463,6 +466,7 @@ mod tests {
                 workspace: "/work/app".into(),
                 user_requests: Vec::new(),
                 host_decision: PermissionDecision::Ask,
+                call: Default::default(),
             },
         }
     }

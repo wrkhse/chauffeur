@@ -31,6 +31,17 @@ pub struct Resource {
     pub resolved: String,
 }
 
+/// The shell call a permission request comes from: `resources` holds only the
+/// commands the host split out of it, without assignments or its folder.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ShellCall {
+    /// The whole command line.
+    pub command: String,
+    /// The folder the call asked to run in; empty for the session's own.
+    pub workdir: String,
+}
+
 /// A skill or tool the host can expose, as the host names it.
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -203,6 +214,9 @@ pub enum SignalKind {
         /// it would ask about; the backstop sees every request.
         #[serde(default = "host_asks")]
         host_decision: PermissionDecision,
+        /// Empty for other actions, and when the host did not report it.
+        #[serde(default)]
+        call: ShellCall,
     },
     ToolResult {
         tool: String,
@@ -469,13 +483,20 @@ impl SignalKind {
                 request,
                 workspace,
                 user_requests,
+                call,
                 ..
             } => {
                 all_bounded(&[
                     (action, "action"),
                     (request, "request"),
                     (workspace, "workspace"),
+                    (&call.workdir, "workdir"),
                 ])?;
+
+                if call.command.len() > MAX_RESOURCE_BYTES {
+                    return Err(format!("signal command exceeds {MAX_RESOURCE_BYTES} bytes"));
+                }
+
                 validate_permission_lists(resources, user_requests)
             }
             SignalKind::UserMessage { .. } => validate_user_message(self),
@@ -798,6 +819,7 @@ mod tests {
                 workspace: String::new(),
                 user_requests: Vec::new(),
                 host_decision: PermissionDecision::Allow,
+                call: ShellCall::default(),
             },
         }
     }
@@ -833,6 +855,19 @@ mod tests {
                 "signal resource exceeds {MAX_RESOURCE_BYTES} bytes"
             ))
         );
+    }
+
+    #[test]
+    fn a_permission_request_may_name_the_call_it_comes_from() {
+        let mut request = serde_json::to_value(shell(&["ls".into()])).unwrap();
+        request["kind"].as_object_mut().unwrap().remove("call");
+        let without: Signal = serde_json::from_value(request.clone()).unwrap();
+        assert_eq!(without, shell(&["ls".into()]));
+
+        request["kind"]["call"] =
+            serde_json::json!({ "command": "x".repeat(MAX_RESOURCE_BYTES + 1), "workdir": "/w" });
+        let long: Signal = serde_json::from_value(request).unwrap();
+        assert!(long.validate().unwrap_err().contains("command exceeds"));
     }
 
     #[test]

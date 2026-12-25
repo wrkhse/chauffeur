@@ -120,6 +120,7 @@ mod tests {
                 workspace: workspace.into(),
                 user_requests: Vec::new(),
                 host_decision: PermissionDecision::Ask,
+                call: Default::default(),
             },
         }
     }

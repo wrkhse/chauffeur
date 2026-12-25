@@ -113,6 +113,7 @@ fn request(at: u64, action: &str, requested: &str, resolved: &str) -> Signal {
             workspace: "/work/app".into(),
             user_requests: vec!["fix the hero spacing on the landing page".into()],
             host_decision: PermissionDecision::Ask,
+            call: Default::default(),
         },
     }
 }

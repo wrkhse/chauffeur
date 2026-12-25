@@ -39,17 +39,86 @@ function unwrap(argv) {
   return words;
 }
 
-// A path in the project's own tree: relative to the working folder, or under
-// the workspace. Scratch and run folders, system and home folders,
+// Scratch folders: files under them are not the project's.
+const SCRATCH = /^(\/tmp|\/private|\/var)(\/|$)/;
+
+// A substitution that makes a scratch path: mktemp with no template, or with
+// one under a scratch folder.
+const MKTEMP = /^(\$\(|`)\s*(\/usr\/bin\/)?mktemp(\s+(-[dqu]+|--directory|-[dqu]*t(\s+[\w.-]+)?|"?(\/tmp|\/private|\/var|\$\{?TMPDIR\b)[^\s)`]*))*\s*[)`]$/;
+
+// The shell variables a command line sets, each time, to a scratch path
+// (H=$(mktemp -d), D=/tmp/run). One it also sets elsewhere, loops over or
+// reads is not known to be scratch.
+function scratchVariables(line) {
+  const names = new Map();
+  const sets = /(?:^|[\s;&|(){])([A-Za-z_]\w*)\+?=("?\$\([^)]*\)"?|"[^"]*"|'[^']*'|`[^`]*`|[^\s;&|)]*)/g;
+  for (const [, name, raw] of line.matchAll(sets)) {
+    const value = raw.replace(/^["']|["']$/g, "");
+    const scratch = MKTEMP.test(value) || (SCRATCH.test(value) && !value.includes(".."));
+    names.set(name, scratch && names.get(name) !== false);
+  }
+  for (const [, name] of line.matchAll(/(?:^|[\s;&|(){])(?:for|read(?:\s+-\w+)*)\s+([A-Za-z_]\w*)/g)) names.set(name, false);
+  return new Set([...names].filter(([, scratch]) => scratch).map(([name]) => name));
+}
+
+// A path from a folder, with its . and .. followed; one that starts with a
+// scratch variable is under /tmp. Null when the shell decides where it is.
+function resolved(folder, path, variables) {
+  const variable = /^\$(?:(\w+)|\{(\w+)\})(?=\/|$)/.exec(path);
+  let whole = path.startsWith("/") ? path : `${folder}/${path}`;
+  if (variable && variables.has(variable[1] ?? variable[2])) whole = `/tmp/scratch${path.slice(variable[0].length)}`;
+  if (!path || path === "-" || path.startsWith("~") || /[$`*?]/.test(whole)) return null;
+  const parts = [];
+  for (const part of whole.split("/")) {
+    if (part === "..") parts.pop();
+    else if (part && part !== ".") parts.push(part);
+  }
+  return `/${parts.join("/")}`;
+}
+
+// Whether a path is scratch by where the command runs: below a variable the
+// command sets to a scratch path, or relative to a scratch folder the command
+// starts in and never leaves with cd.
+function scratchPath(path, facts) {
+  const line = facts.command || "";
+  const variables = scratchVariables(line);
+  const under = (folder) => {
+    const file = resolved(folder, path, variables);
+    return file !== null && SCRATCH.test(file);
+  };
+  if (path.startsWith("$")) return under("");
+  let folder = facts.workdir || "";
+  if (!SCRATCH.test(folder) || !under(folder)) return false;
+  for (const [, , target] of line.matchAll(/(^|[\s;&|(){])(?:cd|pushd|popd)(?=[\s;&|)]|$)[ \t]*(?:--[ \t]+)?("[^"]*"|'[^']*'|[^\s;&|)]*)/g)) {
+    folder = resolved(folder, target.replace(/^["']|["']$/g, ""), variables);
+    if (folder === null || !under(folder)) return false;
+  }
+  return true;
+}
+
+// perl's own switches: they end at its first other word, so an option of the
+// program a one-liner runs (qemu -initrd) is not one of them.
+function perlSwitches(argv) {
+  let at = 1;
+  while (at < argv.length && /^-./.test(argv[at]) && argv[at] !== "--") {
+    const value = argv[at] === "-I" || (/^-[a-zA-Z0-9]*[eE]$/.test(argv[at]) && !/^-([MmI]|[pnalw0-9]*i)/.test(argv[at]));
+    at += value ? 2 : 1;
+  }
+  return argv.slice(1, at);
+}
+
+// A path in the project's own tree: a relative path, or one under the
+// workspace. Scratch and run folders, system and home folders,
 // dependencies, build output, logs and binaries are not.
 function projectFile(path, facts) {
   if (!path || path.startsWith("-") || path.includes("$(")) return false;
   if (/^(\/tmp\/|\/private\/|\/var\/|\/dev\/|\/proc\/|\/etc\/|\/usr\/|\/opt\/|\/System\/|~|\$\{?(RUN|TMPDIR|TMP|HOME)\b)/.test(path)) return false;
   if (/(^|\/)(node_modules|\.cache|\.cargo|\.git|target|dist|build)\//.test(path)) return false;
   if (/\.(log|out|png|jpe?g|gif|webp|ico|pdf|zip|gz|tgz|bin|wasm|sqlite|db)$/i.test(path)) return false;
-  const base = facts.workdir || facts.workspace || "";
+  if (!path.startsWith("/") && scratchPath(path, facts)) return false;
+  const base = facts.workspace || "";
   if (!path.startsWith("/")) return !/^(\/tmp\/|\/private\/|\/var\/)/.test(base);
-  return [facts.workspace, facts.workdir].some((root) => root && path.startsWith(root.replace(/\/$/, "") + "/"));
+  return Boolean(facts.workspace) && path.startsWith(facts.workspace.replace(/\/$/, "") + "/");
 }
 
 // Output that is a log or a result, not a project file: a .out, .diff or
@@ -59,13 +128,10 @@ function projectFile(path, facts) {
 // src/log/ and src/output/ are project files.
 const OUTPUT = /\.(out|diff|patch)$|^(\.\/)?(logs?|output|results?)\/|(^|\/)([^/]*[-_.])?(logs?|outputs?|results?)(\.(txt|json|log|out))?$/i;
 
-// Whether a file is output, by its path below the workspace or working folder.
+// Whether a file is output, by its path below the workspace.
 function output(file, facts) {
-  const root = [facts.workspace, facts.workdir]
-    .filter(Boolean)
-    .map((folder) => folder.replace(/\/$/, "") + "/")
-    .find((folder) => file.startsWith(folder));
-  return OUTPUT.test(root ? file.slice(root.length) : file);
+  const root = facts.workspace && facts.workspace.replace(/\/$/, "") + "/";
+  return OUTPUT.test(root && file.startsWith(root) ? file.slice(root.length) : file);
 }
 
 // Whether a redirect writes a file: > or >> to a path, not a descriptor
@@ -79,7 +145,8 @@ function edited(argv) {
   // perl's module and include flags (-MList::Util, -Ilib) are not -i.
   const switches = argv[0] === "perl" ? /^-[pnaliw0]*i/ : /^-[a-zA-Z]*i/;
   const inPlace = (arg) => switches.test(arg) || arg.startsWith("--in-place");
-  if (!["sed", "gsed", "perl"].includes(argv[0]) || !argv.some(inPlace)) return null;
+  const options = argv[0] === "perl" ? perlSwitches(argv) : argv;
+  if (!["sed", "gsed", "perl"].includes(argv[0]) || !options.some(inPlace)) return null;
   const files = [];
   let script = argv.includes("-e");
   for (let at = 1; at < argv.length; at += 1) {
@@ -298,8 +365,7 @@ export default {
   },
   cooldown_seconds: 0,
   decide(facts) {
-    const paths = { workspace: facts.workspace, workdir: "" };
-    if (facts.commands.some((command) => written(command, paths).length > 0)) return "positive";
+    if (facts.commands.some((command) => written(command, facts).length > 0)) return "positive";
     if (facts.commands.some((command) => inline(command) || blind(command))) return null;
     return "negative";
   },

@@ -1136,6 +1136,7 @@ mod tests {
                 workspace: String::new(),
                 user_requests: Vec::new(),
                 host_decision: crate::effect::PermissionDecision::Allow,
+                call: Default::default(),
             },
         };
         let (command, question) = harm(&signal, &LearningConfig::default().texts).unwrap();

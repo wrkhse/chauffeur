@@ -284,6 +284,7 @@ impl Backstop {
             workspace,
             user_requests,
             host_decision,
+            call,
         } = &signal.kind
         else {
             return Ok(None);
@@ -302,6 +303,8 @@ impl Backstop {
             "workspace": workspace,
             "user_requests": user_requests,
             "host_decision": host_decision,
+            "command": call.command,
+            "workdir": call.workdir,
         }))
     }
 
@@ -402,6 +405,7 @@ mod tests {
                 workspace: "/w".into(),
                 user_requests: Vec::new(),
                 host_decision: crate::effect::PermissionDecision::Allow,
+                call: Default::default(),
             },
         }
     }

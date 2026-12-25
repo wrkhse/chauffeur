@@ -47,6 +47,9 @@ export type CodeModeNamespace = { name: string; size: number; tools: CatalogEntr
 
 export type Resource = { requested: string; resolved: string }
 
+/** A shell call as the agent made it; `workdir` is empty for the session's own folder. */
+export type ShellCall = { command: string; workdir: string }
+
 export type SignalKind =
   | {
     type: "permission_request"
@@ -56,6 +59,7 @@ export type SignalKind =
     workspace: string
     user_requests: string[]
     host_decision: "allow" | "ask"
+    call?: ShellCall | undefined
   }
   | {
     type: "user_message"

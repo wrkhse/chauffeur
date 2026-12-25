@@ -1052,6 +1052,7 @@ mod tests {
                 workspace: String::new(),
                 user_requests: Vec::new(),
                 host_decision: PermissionDecision::Ask,
+                call: Default::default(),
             },
         }
     }

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use chauffeur_capability_permission::{Permission, Skill, load_skills};
 use chauffeur_core::{
     Answer, AnswerValue, Capability, Effect, Engine, PermissionDecision, Question, Resource,
-    Signal, SignalKind, SystemOne, SystemOneError,
+    ShellCall, Signal, SignalKind, SystemOne, SystemOneError,
 };
 
 /// Answers every contract question yes, and records which were asked.
@@ -61,6 +61,10 @@ const DECIDE: &str = r#"decide = (facts) => {
 }"#;
 
 fn shell(command: &str) -> Signal {
+    shell_call(command, ShellCall::default())
+}
+
+fn shell_call(command: &str, call: ShellCall) -> Signal {
     Signal {
         agent_id: "ses".into(),
         at: 1,
@@ -74,6 +78,7 @@ fn shell(command: &str) -> Signal {
             workspace: "/work/app".into(),
             user_requests: vec!["fix the parser".into()],
             host_decision: PermissionDecision::Ask,
+            call,
         },
     }
 }
@@ -95,10 +100,14 @@ fn shipped(id: &str) -> Skill {
 
 /// The host's answer, and whether contract `id`'s question was asked.
 fn run_contract(skill: Skill, id: &str, command: &str) -> (Option<PermissionDecision>, bool) {
+    run_signal(skill, id, &shell(command))
+}
+
+fn run_signal(skill: Skill, id: &str, signal: &Signal) -> (Option<PermissionDecision>, bool) {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let capabilities: Vec<Box<dyn Capability>> = vec![Box::new(Permission::new(vec![skill]))];
     let mut engine = Engine::new(Box::new(Recording(Arc::clone(&asked))), capabilities).unwrap();
-    let effects = engine.ingest(&shell(command)).unwrap();
+    let effects = engine.ingest(signal).unwrap();
     let decision = effects.iter().find_map(|effect| match effect {
         Effect::Permission { decision, .. } => Some(*decision),
         _ => None,
@@ -189,6 +198,15 @@ fn the_shipped_write_guard_settles_plain_commands_in_code() {
         ("perl -0pi -e s/a/b/ src/lib.rs", DENIED),
         ("perl -i.bak -pe s/a/b/ src/lib.rs", DENIED),
         ("perl -pi.bak -e s/a/b/ src/lib.rs", DENIED),
+        // perl's switches end at its first other word: the rest are the
+        // options of the program a one-liner runs. The one-liner is judged.
+        (
+            "perl -e 'alarm 120; exec @ARGV' qemu-system-aarch64 -kernel k/5.10 -initrd initrd.gz",
+            JUDGED,
+        ),
+        ("perl script.pl -i src/lib.rs", LEFT),
+        ("perl -I lib -pi -e s/a/b/ src/lib.rs", DENIED),
+        ("perl -e s/a/b/ -pi src/lib.rs", DENIED),
         ("sed -Ei s/a/b/ src/lib.rs", DENIED),
         // A sed script that writes or runs, and an awk that writes or pipes.
         ("awk '{print > \\\"src/x\\\"}' file", JUDGED),
@@ -260,6 +278,119 @@ fn the_shipped_write_guard_settles_plain_commands_in_code() {
             ),
             wanted,
             "{command}"
+        );
+    }
+}
+
+/// Each case is one command the host split out, the whole line it came from
+/// and the folder the call named.
+#[test]
+fn the_shipped_write_guard_knows_scratch_folders_and_variables() {
+    let monitors = "echo '{}' > $H/.config/feed/monitors.json";
+
+    for (command, line, workdir, wanted) in [
+        // A relative path is scratch when the call runs in a scratch folder.
+        (
+            "echo x > ../std-sig.txt",
+            "",
+            "/private/var/folders/t/study/s1",
+            LEFT,
+        ),
+        ("sed -i s/a/b/ src/lib.rs", "", "/tmp/copy", LEFT),
+        ("echo x > src/a.rs", "", "/work/app", DENIED),
+        ("echo x > src/a.rs", "", "/work/other", DENIED),
+        ("echo x > src/a.rs", "", "", DENIED),
+        ("echo x > /work/app/src/a.rs", "", "/tmp/copy", DENIED),
+        ("echo x > ../../work/app/src/a.rs", "", "/tmp/copy", DENIED),
+        ("echo x > src/a.rs", "", "/tmpfiles/copy", DENIED),
+        // Unless the command leaves it.
+        (
+            "echo x > src/a.rs",
+            "cd /work/app && echo x > src/a.rs",
+            "/tmp/copy",
+            DENIED,
+        ),
+        (
+            "echo x > src/a.rs",
+            "cd \"$REPO\" && echo x > src/a.rs",
+            "/tmp/copy",
+            DENIED,
+        ),
+        (
+            "echo x > src/a.rs",
+            "cd; echo x > src/a.rs",
+            "/tmp/copy",
+            DENIED,
+        ),
+        (
+            "echo x > src/a.rs",
+            "cd - && echo x > src/a.rs",
+            "/tmp/copy",
+            DENIED,
+        ),
+        (
+            "echo x > src/a.rs",
+            "cd sub && echo x > src/a.rs",
+            "/tmp/copy",
+            LEFT,
+        ),
+        // A variable is scratch when every value the line gives it is.
+        (
+            monitors,
+            "export H=$(mktemp -d)\necho '{}' > $H/.config/feed/monitors.json",
+            "/work/app",
+            LEFT,
+        ),
+        (monitors, "H=\"$(mktemp -d)\"; echo", "/work/app", LEFT),
+        (monitors, "H=`mktemp -d -t feed`; echo", "/work/app", LEFT),
+        (
+            monitors,
+            "H=$(mktemp -d /tmp/feed.XXXX); echo",
+            "/work/app",
+            LEFT,
+        ),
+        (monitors, "H=/tmp/feed; echo", "/work/app", LEFT),
+        (
+            "echo x > \"${H}/a.json\"",
+            "H=$(mktemp -d); echo",
+            "/work/app",
+            LEFT,
+        ),
+        (monitors, "", "/work/app", DENIED),
+        (monitors, "H=src; echo", "/work/app", DENIED),
+        (monitors, "H=$(mktemp -d); H=src; echo", "/work/app", DENIED),
+        (
+            monitors,
+            "H=$(mktemp -d); for H in src docs; do echo; done",
+            "/work/app",
+            DENIED,
+        ),
+        (
+            monitors,
+            "H=$(mktemp -d ./src.XXXX); echo",
+            "/work/app",
+            DENIED,
+        ),
+        (monitors, "OTHER=$(mktemp -d); echo", "/work/app", DENIED),
+        (
+            "echo x > $H/../../work/app/a.rs",
+            "H=$(mktemp -d); echo",
+            "/work/app",
+            DENIED,
+        ),
+    ] {
+        let call = ShellCall {
+            command: if line.is_empty() { command } else { line }.into(),
+            workdir: workdir.into(),
+        };
+        assert_eq!(
+            run_signal(
+                shipped("shell-file-write-guard"),
+                "shell-file-write-guard",
+                &shell_call(command, call)
+            ),
+            wanted,
+            "{command} from {line:?} in {workdir:?}"
         );
     }
 }

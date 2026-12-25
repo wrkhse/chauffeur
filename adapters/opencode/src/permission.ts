@@ -1,10 +1,10 @@
 import { existsSync, realpathSync } from "node:fs"
 import { basename, dirname, resolve } from "node:path"
 import type { PermissionEvaluation } from "@opencode/plugin/effect/permission"
-import { Effect, Schedule } from "effect"
+import { Effect, Option, Schedule, Schema } from "effect"
 import { Daemon, type DaemonError } from "./daemon.js"
 import { type HistoryMessage, Host } from "./host.js"
-import { RESOURCE_BYTES, RESOURCES_TOTAL_BYTES, signal, TEXT_CODE_POINTS, type Resource, type SignalKind } from "./protocol.js"
+import { RESOURCE_BYTES, RESOURCES_TOTAL_BYTES, signal, TEXT_BYTES, TEXT_CODE_POINTS, type Resource, type ShellCall, type SignalKind } from "./protocol.js"
 import { clip, clipStart, isIntegrationMessage, userText } from "./text.js"
 import { fill, Texts } from "./texts.js"
 
@@ -25,6 +25,16 @@ const MAX_USER_REQUESTS = 5
 // Actions whose resources are file paths; others (shell) carry command text.
 const FILE_ACTIONS = new Set(["read", "edit", "write", "patch"])
 
+const SHELL_TOOLS = new Set(["shell", "bash"])
+
+// Calls whose permission may still be asked; the oldest is dropped first.
+const MAX_CALLS = 256
+
+const decodeShellInput = Schema.decodeUnknownOption(Schema.Struct({
+  command: Schema.String,
+  workdir: Schema.optional(Schema.String),
+}))
+
 /**
  * Reports permission requests with the host's own decision, resolved paths,
  * and recent user requests, and applies the engine's decision. The engine
@@ -36,6 +46,28 @@ export const installPermission = Effect.gen(function* () {
   const host = yield* Host
   const daemon = yield* Daemon
   const texts = yield* Texts
+  const calls = new Map<string, ShellCall>()
+
+  // A shell permission names the commands, not the folder they run in or the
+  // variables set before them; the call it comes from has both.
+  yield* host.tool.hook("execute.before", (event) => Effect.sync(() => {
+    if (!SHELL_TOOLS.has(event.tool)) return
+
+    const call = Option.getOrUndefined(decodeShellInput(event.input))
+
+    // A line past the engine's bound is left out, never clipped.
+    if (call === undefined || Buffer.byteLength(call.command, "utf8") > RESOURCE_BYTES) return
+
+    const workdir = call.workdir ?? ""
+
+    calls.set(String(event.id), { command: call.command, workdir: Buffer.byteLength(workdir, "utf8") > TEXT_BYTES ? "" : workdir })
+
+    for (const id of calls.keys()) {
+      if (calls.size <= MAX_CALLS) break
+
+      calls.delete(id)
+    }
+  }))
 
   yield* host.permission.hook("evaluate", (event) => {
     if (event.effect === "deny") return Effect.void
@@ -46,7 +78,7 @@ export const installPermission = Effect.gen(function* () {
     return Effect.gen(function* () {
       if (event.resources.length > MAX_RESOURCES) return yield* Effect.fail(`more than ${MAX_RESOURCES} resources`)
 
-      const kind = yield* request(event, hostDecision).pipe(Effect.provideService(Host, host))
+      const kind = yield* request(event, hostDecision, SHELL_TOOLS.has(event.action) ? calls.get(event.source?.id ?? "") : undefined).pipe(Effect.provideService(Host, host))
 
       const effects = yield* daemon.signal(signal(sessionID, kind), PERMISSION_TIMEOUT).pipe(
         Effect.retry({ times: UNREACHABLE_RETRIES, schedule: Schedule.spaced(UNREACHABLE_RETRY_DELAY), while: unreachable }),
@@ -79,7 +111,7 @@ function unreachable(error: DaemonError): boolean {
   return error.message.startsWith("chauffeur daemon unreachable")
 }
 
-function request(event: PermissionEvaluation, hostDecision: "allow" | "ask"): Effect.Effect<SignalKind, unknown, Host> {
+function request(event: PermissionEvaluation, hostDecision: "allow" | "ask", call: ShellCall | undefined): Effect.Effect<SignalKind, unknown, Host> {
   return Effect.gen(function* () {
     const host = yield* Host
     const workspace = realOrSelf(host.location.project.canonical)
@@ -104,6 +136,7 @@ function request(event: PermissionEvaluation, hostDecision: "allow" | "ask"): Ef
       workspace,
       user_requests: userRequests,
       host_decision: hostDecision,
+      call,
     } satisfies SignalKind
   })
 }
